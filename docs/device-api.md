@@ -1,0 +1,138 @@
+# QCaller phone API (v1)
+
+How a paired QCaller phone talks to QCaller Enterprise. Source: `worker/src/api/device.ts`.
+
+- Base URL: the CRM address the owner gives the rep (for example `https://crm.example.com`). Local testing: `http://127.0.0.1:8787` (the phone reaches it via `adb reverse tcp:8787 tcp:8787`).
+- All bodies are JSON (`content-type: application/json`) except the recording upload.
+- Every call except `claim` sends `Authorization: Bearer <token>` and `X-App-Version: <versionName>`.
+- Errors: non-2xx status with `{ "error": "Plain-English message" }`. `401` means the phone was unpaired or the person was removed: forget the token and show "Pair again".
+- Times are Unix milliseconds. Phone numbers are E.164 (`+919812345210`).
+- Reps never get full customer numbers in lists. They get `phone: null` and `phone_masked: "98XXXXX210"`. To place a call, ask `GET /leads/{id}/dial`, pass the number straight to the dialer, and don't store or show it.
+
+## Pairing
+
+`POST /api/device/claim` (no token)
+```json
+{ "code": "12345678", "label": "OnePlus 12", "app_version": "0.5.0" }
+```
+→ `200 { "token": "…", "device_id": "dev_…", "user": { "id": "u_…", "name": "Asha", "role": "rep" } }`
+
+The owner makes the 8-digit code in the CRM (Team › Pair phone). It's valid for 10 minutes and works once. The QR code holds `qcaller-enterprise://pair?server=<base url>&code=<code>`. Keep the token encrypted (Android Keystore), never in logs.
+
+`POST /api/device/unpair` → `{ ok: true }` (token stops working).
+
+## Session data
+
+`GET /api/device/me`
+```json
+{
+  "user": { "id": "u_…", "name": "Asha", "role": "rep" },
+  "company": { "id": "co_…", "name": "One Group" },
+  "settings": {
+    "upload_policy": "choose",          // "all" | "leads" | "choose"
+    "reps_see_scores": true,
+    "stages": [{ "id": "new", "label": "New", "default_label": "New" }, …],
+    "criteria": [{ "id": "facts", "label": "Project facts", "hint": "…" }, …]
+  },
+  "projects": [{ "id": "pr_…", "name": "The Clermont", "city": "Mohali", "status": "active" }],
+  "server_time": 1765100000000
+}
+```
+Call it on app start, and after pairing, to refresh the policy, stage names and projects.
+
+Stage ids are fixed: `new, contacted, interested, visit_booked, visit_done, negotiation, booked, lost`. Show the `label`s, because the owner can rename them.
+
+## Today's calls
+
+`GET /api/device/today` → `{ "items": [Lead + reason + priority], "server_time": … }`, already sorted (highest priority first).
+
+`reason`: `"new"` (never called), `"followup"` (`next_call_at` is today or overdue), `"retry"` (unanswered, retry gap passed).
+
+Lead object (same shape in `today`, `leads`, `leads/{id}`):
+```json
+{
+  "id": "ld_…", "project_id": "pr_…", "project_name": "The Clermont", "name": "Sangeeta",
+  "phone": null, "phone_masked": "98XXXXX210", "email": null, "source": "manual",
+  "stage": "new", "lost_reason": null, "assigned_to": "u_…", "rep_name": "Asha",
+  "budget": "1.5 Cr", "configuration": "3 BHK", "purpose": "own use", "notes": null,
+  "next_call_at": null, "next_call_reason": null, "attempts": 0, "last_call_at": null,
+  "buyer_potential": 6, "created_at": …, "updated_at": …,
+  "reason": "new", "priority": 400
+}
+```
+Owners and managers get the real `phone`; reps get `null`.
+
+## Leads
+
+- `GET /api/device/leads?q=&stage=` → `{ items: [Lead] }`, the rep's own leads.
+- `POST /api/device/leads` `{ name, phone, project_id?, budget?, configuration?, purpose?, notes? }` → `201` lead detail. This adds a walk-in lead, always assigned to the caller. Returns `409` if the number is already in the CRM.
+- `GET /api/device/leads/{id}` → `{ lead, events: [{ id, kind, data, created_at, user_name }], calls: [Call] }`
+- `GET /api/device/leads/{id}/dial` → `{ phone: "+91…" }`. It's logged as a dial event. Use it only to start the call.
+- `POST /api/device/leads/{id}/stage` `{ stage, lost_reason? }` → updated lead. `lost` needs a `lost_reason`.
+- `POST /api/device/leads/{id}/note` `{ text }` → `{ ok: true }`
+- `POST /api/device/leads/{id}/followup` `{ at: <ms or null>, reason?: "Call after 5 pm" }` → updated lead.
+- `POST /api/device/lookup` `{ phone }` → `{ known: true, lead: { id, name, project_name, phone_masked } | null }` or `{ known: false, lead: null }`. Use it to decide the upload policy for calls that weren't started from Today, and to show the lead's name on incoming calls. `lead` is `null` when the number belongs to another rep's lead.
+
+## After a call
+
+**1. Call details**, sent for every call that should go to the CRM (see the policy below):
+
+`POST /api/device/calls`
+```json
+{
+  "id": "c-<callLogId>-<startMillis>",   // stable per call, so retries are safe (idempotent)
+  "phone": "+919812345210",
+  "direction": "out",                    // "out" | "in"
+  "started_at": 1765100000000,
+  "duration_sec": 184,
+  "answered": true,
+  "has_recording": true,
+  "lead_id": "ld_…",                     // when the call was started from Today / a lead; else omit
+  "contact_name": "Sangeeta",            // optional, used if the number is new to the CRM
+  "note": "Wants 3 BHK, call after 6"    // optional, from the after-call sheet
+}
+```
+→ `{ "call_id": "c-…", "lead_id": "ld_…", "status": "metadata" | "no_recording" | …, "upload": true }`
+
+The server updates the lead: attempts count, last call, and `new → contacted` when answered. A number not yet in the CRM becomes a new lead assigned to this rep. If `upload` is `true`, send the recording.
+
+**2. Recording**
+
+`PUT /api/device/calls/{call_id}/recording`, raw audio body, with headers `Content-Type: audio/ogg` (or `audio/mp4`, `audio/mpeg`, `audio/wav`, `audio/webm`, `audio/flac`, `audio/aac`, `audio/opus`) and an exact `Content-Length`. Maximum 95 MB.
+→ `{ ok: true, status: "uploaded" }`. The server transcribes and analyses it, which takes a minute or two.
+
+Retry on network errors or `5xx` with back-off. Re-sending the same call id is safe. Once status is past `metadata`, the server answers `ok` without storing it again.
+
+**3. Result** (optional, for the lead screen)
+
+`GET /api/device/calls/{call_id}` → Call:
+```json
+{
+  "id": "c-…", "lead_id": "ld_…", "lead_name": "Sangeeta", "direction": "out", "started_at": …, "duration_sec": 184,
+  "answered": 1, "status": "ready",        // metadata | uploaded | transcribing | analysing | ready | failed | no_recording
+  "summary": "…", "score": 72,              // score null in learning mode or when hidden
+  "analysis": { "summary", "needs", "buyer_potential", "suggested_stage", "next_call_at", "next_step",
+                "scores": { "facts": 8, … }, "tips": ["…"], "wrong_facts": [{ "said", "correct" }] },
+  "transcript": [{ "sec": 0, "speaker": "Rep" | "Customer" | "", "text": "…" }],
+  "phone": null, "phone_masked": "98XXXXX210", "has_recording": true
+}
+```
+`GET /api/device/calls/{call_id}/audio` streams the recording (Range supported).
+
+## Upload policy (`settings.upload_policy`)
+
+| Policy | Call started from Today / a CRM lead (or `lookup` says known) | Any other call |
+|---|---|---|
+| `all` | upload | upload |
+| `leads` | upload | keep on phone only |
+| `choose` (default) | ask the rep in the after-call sheet: **Send to CRM** / **Keep private** | ask |
+
+"Keep private" sends nothing at all, not even the call details. Uploaded calls skip QCaller's on-phone transcription, because the server transcribes them.
+
+## Notifications (polled, no Firebase in v1)
+
+`GET /api/device/notifications?since=<ms>` → `{ items: [{ id, kind, title, body, lead_id, call_id, created_at }], server_time }`
+
+Poll about every 15 minutes (WorkManager periodic) and on app open. Save `server_time` as the next `since`. Show each item as an Android notification; tapping it opens the lead.
+
+Kinds: `lead_assigned`, `call_scored`, `daily_report` (owners).

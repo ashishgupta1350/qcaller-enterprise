@@ -1,0 +1,257 @@
+// Pure rules shared by the Worker and the web app. No I/O here, so it is easy to test.
+
+export type Role = "owner" | "manager" | "rep";
+export type UploadPolicy = "all" | "leads" | "choose";
+export type Criterion = "facts" | "discovery" | "objections" | "next_step";
+
+export const STAGES = [
+  { id: "new", label: "New" },
+  { id: "contacted", label: "Contacted" },
+  { id: "interested", label: "Interested" },
+  { id: "visit_booked", label: "Site visit booked" },
+  { id: "visit_done", label: "Site visit done" },
+  { id: "negotiation", label: "Negotiation" },
+  { id: "booked", label: "Booked" },
+  { id: "lost", label: "Lost" },
+] as const;
+export type StageId = (typeof STAGES)[number]["id"];
+export const STAGE_IDS: readonly StageId[] = STAGES.map((s) => s.id);
+export const CLOSED_STAGES: readonly StageId[] = ["booked", "lost"];
+export const isStage = (value: unknown): value is StageId => STAGE_IDS.includes(value as StageId);
+
+export function stageLabel(id: string, custom: Record<string, string> = {}): string {
+  return custom[id]?.trim() || STAGES.find((s) => s.id === id)?.label || id;
+}
+
+export const CRITERIA: { id: Criterion; label: string; hint: string }[] = [
+  { id: "facts", label: "Project facts correct", hint: "Prices, payment plan, location and features match the playbook; no wrong promises." },
+  { id: "discovery", label: "Needs discovered", hint: "Budget, configuration, timeline, own use or investment, financing." },
+  { id: "objections", label: "Objections handled", hint: "Price, location, builder trust and possession worries answered well." },
+  { id: "next_step", label: "Next step fixed", hint: "Site visit or a clear callback time agreed; polite, confident tone." },
+];
+
+/** Overall 0-100 from per-criterion 1-10 scores (missing criteria ignored). */
+export function overallScore(scores: Partial<Record<Criterion, number>>): number | null {
+  const values = CRITERIA.map((c) => scores[c.id]).filter((v): v is number => typeof v === "number" && v >= 0);
+  if (!values.length) return null;
+  return Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10);
+}
+
+// ---------- Phone numbers ----------
+
+/** Indian-first normaliser: returns E.164 (+91XXXXXXXXXX or other +CC...) or null when it can't be a phone. */
+export function normalizePhone(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const raw = String(input).trim();
+  let digits = raw.replace(/[^\d+]/g, "");
+  if (digits.startsWith("00")) digits = "+" + digits.slice(2);
+  if (digits.startsWith("+")) {
+    const rest = digits.slice(1).replace(/\D/g, "");
+    if (rest.startsWith("91")) return rest.length === 12 && /^[6-9]/.test(rest.slice(2)) ? "+" + rest : null;
+    return rest.length >= 8 && rest.length <= 15 ? "+" + rest : null;
+  }
+  digits = digits.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  return digits.length === 10 && /^[6-9]/.test(digits) ? "+91" + digits : null;
+}
+
+/** What a rep sees instead of the number: 98XXXXX210. */
+export function maskPhone(e164: string): string {
+  const national = e164.startsWith("+91") ? e164.slice(3) : e164.replace(/^\+/, "");
+  if (national.length <= 5) return "X".repeat(national.length);
+  return national.slice(0, 2) + "X".repeat(national.length - 5) + national.slice(-3);
+}
+
+// ---------- Call upload policy ----------
+
+/**
+ * What the phone does after a call.
+ * all: upload every call. leads: upload calls with CRM leads, keep the rest private.
+ * choose: ask the rep after every call (the owner's default).
+ */
+export function uploadDecision(policy: UploadPolicy, isCrmLead: boolean): "upload" | "ask" | "skip" {
+  if (policy === "all") return "upload";
+  if (policy === "leads") return isCrmLead ? "upload" : "skip";
+  return "ask";
+}
+
+// ---------- Time (IST) ----------
+
+const IST_OFFSET_MS = 330 * 60_000;
+export function istDay(ms: number): string {
+  return new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+export function endOfIstDay(ms: number): number {
+  const day = istDay(ms);
+  return Date.parse(`${day}T23:59:59.999Z`) - IST_OFFSET_MS;
+}
+export function startOfIstDay(ms: number): number {
+  return Date.parse(`${istDay(ms)}T00:00:00.000Z`) - IST_OFFSET_MS;
+}
+
+// ---------- Today's calls ----------
+
+export interface PriorityLead {
+  stage: string;
+  created_at: number;
+  next_call_at: number | null;
+  attempts: number;
+  last_call_at: number | null;
+  buyer_potential: number | null;
+}
+
+export type TodayReason = "new" | "followup" | "retry";
+export const MAX_RETRIES = 6;
+
+/** Minimum gap before retrying an unanswered lead: 2 h for the first three tries, then next day. */
+export function retryGapMs(attempts: number): number {
+  return attempts < 3 ? 2 * 3_600_000 : 20 * 3_600_000;
+}
+
+/** Why a lead belongs on today's list, or null. */
+export function todayReason(lead: PriorityLead, now: number): TodayReason | null {
+  if (CLOSED_STAGES.includes(lead.stage as StageId)) return null;
+  const endToday = endOfIstDay(now);
+  if (lead.next_call_at != null) {
+    if (lead.next_call_at <= endToday) return "followup";
+    return null; // scheduled for a later day
+  }
+  if (lead.last_call_at == null && lead.attempts === 0) return "new";
+  if (lead.attempts > 0 && lead.attempts < MAX_RETRIES && lead.last_call_at != null) {
+    return now - lead.last_call_at >= retryGapMs(lead.attempts) ? "retry" : null;
+  }
+  return null;
+}
+
+const STAGE_WEIGHT: Record<string, number> = {
+  new: 0, contacted: 10, interested: 25, visit_booked: 35, visit_done: 40, negotiation: 45,
+};
+
+/** Higher = call first. Explainable on purpose: reason base + overdue + buyer potential + stage. */
+export function priorityScore(lead: PriorityLead, now: number): number {
+  const reason = todayReason(lead, now);
+  if (!reason) return 0;
+  let score = { new: 300, followup: 220, retry: 120 }[reason];
+  if (reason === "new") {
+    const ageMin = (now - lead.created_at) / 60_000;
+    score += ageMin <= 30 ? 60 : Math.max(0, 40 - ageMin / 60); // first-response window
+  }
+  if (reason === "followup" && lead.next_call_at != null && lead.next_call_at < now) {
+    score += Math.min(100, ((now - lead.next_call_at) / 3_600_000) * 5); // overdue hours
+  }
+  score += (lead.buyer_potential ?? 5) * 8;
+  score += STAGE_WEIGHT[lead.stage] ?? 0;
+  score -= lead.attempts * 10;
+  return Math.round(score);
+}
+
+// ---------- CSV / Excel import ----------
+
+/** RFC 4180-ish CSV parser (quotes, escaped quotes, CRLF). */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const src = text.replace(/^﻿/, "");
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { field += '"'; i++; } else quoted = false;
+      } else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { row.push(field); field = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i++;
+      row.push(field); field = "";
+      if (row.some((v) => v.trim() !== "")) rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  row.push(field);
+  if (row.some((v) => v.trim() !== "")) rows.push(row);
+  return rows;
+}
+
+export type ImportField = "name" | "phone" | "email" | "project" | "budget" | "configuration" | "source" | "notes" | "rep";
+const FIELD_GUESSES: Record<ImportField, RegExp> = {
+  name: /^(full\s*)?name|customer|client|lead\s*name/i,
+  phone: /phone|mobile|contact\s*(no|number)?|cell|whatsapp|number/i,
+  email: /e-?mail/i,
+  project: /project|property|site/i,
+  budget: /budget|price/i,
+  configuration: /config|bhk|unit|type/i,
+  source: /source|campaign|channel/i,
+  notes: /note|remark|comment|message/i,
+  rep: /rep|agent|assign|owner|executive/i,
+};
+
+/** Guess which column holds which field from the header row. */
+export function guessColumns(headers: string[]): Partial<Record<ImportField, number>> {
+  const map: Partial<Record<ImportField, number>> = {};
+  (Object.keys(FIELD_GUESSES) as ImportField[]).forEach((field) => {
+    const index = headers.findIndex((h, i) => FIELD_GUESSES[field].test(h) && !Object.values(map).includes(i));
+    if (index >= 0) map[field] = index;
+  });
+  return map;
+}
+
+export interface ImportRow { name: string; phone: string; email?: string; project?: string; budget?: string; configuration?: string; source?: string; notes?: string; rep?: string }
+export interface ImportCheck { row: number; ok: boolean; reason?: string; value?: ImportRow }
+
+/** Validate rows against a column map; duplicates inside the file are rejected after the first. */
+export function checkImport(rows: string[][], map: Partial<Record<ImportField, number>>): ImportCheck[] {
+  const seen = new Set<string>();
+  return rows.map((cells, row) => {
+    const get = (f: ImportField) => (map[f] == null ? "" : (cells[map[f]!] ?? "").trim());
+    const phone = normalizePhone(get("phone"));
+    if (!phone) return { row, ok: false, reason: "No valid phone number" };
+    if (seen.has(phone)) return { row, ok: false, reason: "Duplicate in this file" };
+    seen.add(phone);
+    const value: ImportRow = { name: get("name") || "Unknown", phone };
+    (["email", "project", "budget", "configuration", "source", "notes", "rep"] as const).forEach((f) => {
+      const v = get(f);
+      if (v) value[f] = v;
+    });
+    return { row, ok: true, value };
+  });
+}
+
+// ---------- AI shapes ----------
+
+export interface Playbook {
+  overview: string;
+  facts: { topic: string; fact: string; source?: string }[];
+  pricing: { item: string; detail: string; asOf?: string }[];
+  pitch: string[];                                  // recommended call flow
+  faqs: { q: string; a: string }[];
+  objections: { objection: string; answer: string }[];
+  dont_say: string[];                               // wrong claims seen in calls / risky promises
+  rubric: Record<Criterion, string>;                // what "good" means for this project
+}
+
+export interface CallAnalysis {
+  summary: string;
+  sales_call?: boolean;                             // false for colleagues, vendors, personal calls: not scored or learnt from
+  needs: { budget?: string; configuration?: string; timeline?: string; purpose?: string; financing?: string };
+  buyer_potential: number;                          // 1-10
+  suggested_stage?: StageId;
+  next_call_at?: string;                            // ISO time suggested from the conversation
+  next_step?: string;
+  scores?: Partial<Record<Criterion, number>>;      // only when the project is out of learning mode
+  evidence?: Partial<Record<Criterion, string>>;    // short quotes from the transcript
+  wrong_facts?: { said: string; correct: string }[];
+  tips?: string[];
+}
+
+export interface RepDayStats {
+  calls: number;
+  connected: number;
+  talk_sec: number;
+  new_contacted: number;
+  visits_booked: number;
+  avg_score: number | null;
+  criteria: Partial<Record<Criterion, number>>;
+}

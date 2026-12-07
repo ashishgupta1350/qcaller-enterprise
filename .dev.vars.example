@@ -1,0 +1,10 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
+GEMINI_API_KEY=
+GOOGLE_CLIENT_ID=
+# First person to sign in with this email becomes the owner of a new company.
+OWNER_EMAIL=
+COMPANY_NAME=One Group
+# Local development only: lets /api/auth/dev sign in without Google. Never set in production.
+DEV_LOGIN=1
+# Address the daily report email is sent from (must be on a Cloudflare Email Routing domain). Optional.
+REPORT_FROM_EMAIL=

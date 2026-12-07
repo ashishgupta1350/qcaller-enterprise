@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qcaller-enterprise",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // The web app (vite build -> dist) is served by the same Worker. /api/* runs the Worker first.
+  "assets": {
+    "directory": "dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "qcaller-enterprise", "database_id": "local-only-replace-on-deploy", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [
+    { "binding": "RECORDINGS", "bucket_name": "qcaller-enterprise-recordings" }
+  ],
+  // Every minute: retry AI jobs. 14:30 UTC = 20:00 IST: daily reports.
+  "triggers": { "crons": ["* * * * *", "30 14 * * *"] },
+  // Bundle the researched knowledge base (knowledge/*.md) as text for the first-sign-in seed.
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+  "observability": { "enabled": true }
+}

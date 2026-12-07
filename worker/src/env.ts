@@ -1,0 +1,27 @@
+export interface Env {
+  DB: D1Database;
+  RECORDINGS: R2Bucket;
+  ASSETS: Fetcher;
+  /** Optional Cloudflare Email Routing binding for the daily report email. */
+  EMAIL?: SendEmail;
+  GEMINI_API_KEY?: string;
+  GOOGLE_CLIENT_ID?: string;
+  OWNER_EMAIL?: string;
+  COMPANY_NAME?: string;
+  DEV_LOGIN?: string;
+  REPORT_FROM_EMAIL?: string;
+  /** Model overrides, so a better or cheaper model can be swapped without a code change. */
+  TRANSCRIBE_MODEL?: string;
+  ANALYSIS_MODEL?: string;
+  PLAYBOOK_MODEL?: string;
+}
+
+export interface User {
+  id: string;
+  company_id: string;
+  email: string | null;
+  name: string;
+  role: "owner" | "manager" | "rep";
+  manager_id: string | null;
+  active: number;
+}
