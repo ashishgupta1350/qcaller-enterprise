@@ -11,10 +11,15 @@
     "run_worker_first": ["/api/*"]
   },
   "d1_databases": [
-    { "binding": "DB", "database_name": "qcaller-enterprise", "database_id": "local-only-replace-on-deploy", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "qcaller-enterprise", "database_id": "9c37f259-cf67-4207-a7d4-a88d56d23843", "migrations_dir": "migrations" }
   ],
-  "r2_buckets": [
-    { "binding": "RECORDINGS", "bucket_name": "qcaller-enterprise-recordings" }
+  // Google sign-in (OAuth web client in Google Cloud project "qcaller-enterprise"). Public, not a secret.
+  "vars": {
+    "GOOGLE_CLIENT_ID": "464298590376-3k968kp4lrlg1l2814la6ugttraju7ik.apps.googleusercontent.com"
+  },
+  // Call recordings: Workers KV (free plan, no card). Each expires after 14 days; see worker/src/recordings.ts.
+  "kv_namespaces": [
+    { "binding": "RECORDINGS", "id": "9ad82cd533e44caca9e3b1242f794750" }
   ],
   // Every minute: retry AI jobs. 14:30 UTC = 20:00 IST: daily reports.
   "triggers": { "crons": ["* * * * *", "30 14 * * *"] },

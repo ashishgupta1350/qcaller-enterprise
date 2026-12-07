@@ -52,10 +52,18 @@ export async function userForEmail(env: Env, email: string, name: string | undef
     if (!existing.active) throw new HttpError(403, "Your access has been turned off. Ask the owner.");
     return existing;
   }
-  if (env.OWNER_EMAIL && normalized === env.OWNER_EMAIL.trim().toLowerCase()) {
-    const companyId = newId("co");
+  // OWNER_EMAIL may list several owners, comma-separated. The first to sign in creates the company; the others join it.
+  const owners = (env.OWNER_EMAIL || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  if (owners.includes(normalized)) {
     const userId = newId("u");
     const now = Date.now();
+    const company = await env.DB.prepare("SELECT id FROM companies ORDER BY created_at LIMIT 1").first<{ id: string }>();
+    if (company) {
+      await env.DB.prepare("INSERT INTO users (id, company_id, email, name, role, created_at) VALUES (?, ?, ?, ?, 'owner', ?)")
+        .bind(userId, company.id, normalized, name || normalized.split("@")[0], now).run();
+      return (await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first<User>())!;
+    }
+    const companyId = newId("co");
     await env.DB.batch([
       env.DB.prepare("INSERT INTO companies (id, name, created_at) VALUES (?, ?, ?)").bind(companyId, env.COMPANY_NAME || "My company", now),
       env.DB.prepare("INSERT INTO users (id, company_id, email, name, role, created_at) VALUES (?, ?, ?, ?, 'owner', ?)")

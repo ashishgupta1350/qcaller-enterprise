@@ -98,7 +98,7 @@ The server updates the lead: attempts count, last call, and `new → contacted` 
 
 **2. Recording**
 
-`PUT /api/device/calls/{call_id}/recording`, raw audio body, with headers `Content-Type: audio/ogg` (or `audio/mp4`, `audio/mpeg`, `audio/wav`, `audio/webm`, `audio/flac`, `audio/aac`, `audio/opus`) and an exact `Content-Length`. Maximum 95 MB.
+`PUT /api/device/calls/{call_id}/recording`, raw audio body, with headers `Content-Type: audio/ogg` (or `audio/mp4`, `audio/mpeg`, `audio/wav`, `audio/webm`, `audio/flac`, `audio/aac`, `audio/opus`) and an exact `Content-Length`. Maximum 25 MB. The server keeps the audio 14 days; transcripts and scores are kept for good.
 → `{ ok: true, status: "uploaded" }`. The server transcribes and analyses it, which takes a minute or two.
 
 Retry on network errors or `5xx` with back-off. Re-sending the same call id is safe. Once status is past `metadata`, the server answers `ok` without storing it again.
@@ -125,7 +125,7 @@ Retry on network errors or `5xx` with back-off. Re-sending the same call id is s
 |---|---|---|
 | `all` | upload | upload |
 | `leads` | upload | keep on phone only |
-| `choose` (default) | ask the rep in the after-call sheet: **Send to CRM** / **Keep private** | ask |
+| `choose` (default) | upload | ask the rep in the after-call sheet: **Send to CRM** / **Keep private** |
 
 "Keep private" sends nothing at all, not even the call details. Uploaded calls skip QCaller's on-phone transcription, because the server transcribes them.
 

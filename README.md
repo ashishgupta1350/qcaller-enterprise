@@ -7,7 +7,7 @@ A web CRM for real-estate sales teams that works with the QCaller Android app.
 - Calls are recorded on the phone and uploaded. Gemini transcribes them.
 - While a project is in **learning mode**, calls build a playbook for it. After the owner stops learning, each call is scored with tips, and the owner gets a daily per-rep summary.
 
-It is one Cloudflare Worker: an API, the web app (`web/`, React + Vite), D1 for data, R2 for recordings, and cron for AI jobs and reports.
+It is one Cloudflare Worker: an API, the web app (`web/`, React + Vite), D1 for data, Workers KV for recordings (kept 14 days, up to 25 MB each; no card needed on the free plan), and cron for AI jobs and reports.
 
 | Path | What |
 |---|---|
@@ -39,16 +39,16 @@ Locally there is no cron. Uploads start their AI job straight away when `DEV_LOG
 
 1. `npx wrangler login`
 2. `npx wrangler d1 create qcaller-enterprise`, then put the printed `database_id` in `wrangler.jsonc`.
-3. `npx wrangler r2 bucket create qcaller-enterprise-recordings`
+3. `npx wrangler kv namespace create RECORDINGS`, then put the printed `id` in `wrangler.jsonc`.
 4. `npm run db:migrate:remote`
 5. Secrets. Each command asks for the value, so it never appears on the command line:
    - `npx wrangler secret put GEMINI_API_KEY` (a key with billing on)
    - `npx wrangler secret put GOOGLE_CLIENT_ID` (Google Cloud › OAuth client, type Web, with your Worker URL as an authorised JavaScript origin)
-   - `npx wrangler secret put OWNER_EMAIL`
+   - `npx wrangler secret put OWNER_EMAIL` (one or more Google emails, comma-separated; each becomes an owner)
    - `npx wrangler secret put COMPANY_NAME`
    - **Never** set `DEV_LOGIN` in production.
 6. `npm run deploy`
-7. Open the Worker URL and sign in with Google as `OWNER_EMAIL`. This creates the company and the two seeded projects.
+7. Open the Worker URL and sign in with Google as an `OWNER_EMAIL` address. The first owner to sign in creates the company and the two seeded projects.
 
 Optional: report email through Cloudflare Email Routing. Add a `send_email` binding named `EMAIL` and set `REPORT_FROM_EMAIL`.
 

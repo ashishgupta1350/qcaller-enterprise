@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { PhoneIncoming, PhoneOutgoing } from "lucide-react";
 import { api, fmtDateTime, fmtDuration, fromLocalInput, toLocalInput, type LeadDetail, type Member, type Project } from "../api";
-import { CallStatus, Drawer, Field, Loading, Modal, Score, StageChip, useAction, useApp, useLoad } from "../ui";
+import { CallStatus, Drawer, Field, Loading, Modal, PhoneInput, Score, StageChip, useAction, useApp, useLoad } from "../ui";
 
 const EVENT_TEXT: Record<string, (d: Record<string, unknown>, label: (id: string) => string) => string> = {
   created: (d) => `Lead added (${d.source || "manual"})`,
@@ -90,7 +90,9 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
           <div className="stack">
             <div className="grid g2">
               {Object.keys(edit).filter((k) => k !== "notes").map((k) => (
-                <Field key={k} label={k[0].toUpperCase() + k.slice(1)}><input className="input" value={edit[k]} onChange={(e) => setEdit({ ...edit, [k]: e.target.value })} /></Field>
+                <Field key={k} label={k[0].toUpperCase() + k.slice(1)}>{k === "phone"
+                  ? <PhoneInput value={edit.phone} onChange={(phone) => setEdit((cur) => cur && { ...cur, phone })} />
+                  : <input className="input" value={edit[k]} onChange={(e) => setEdit({ ...edit, [k]: e.target.value })} />}</Field>
               ))}
             </div>
             <Field label="Notes"><textarea className="input" value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></Field>

@@ -39,7 +39,7 @@ async function call(env: Env, url: string, init: RequestInit, timeoutMs: number)
   return response;
 }
 
-// ---------- Files API (audio streams from R2 without passing through Worker CPU) ----------
+// ---------- Files API (audio streams from KV without passing through Worker CPU) ----------
 
 export interface GeminiFile { name: string; uri: string; mimeType: string }
 

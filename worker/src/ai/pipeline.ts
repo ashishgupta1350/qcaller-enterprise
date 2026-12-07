@@ -3,6 +3,7 @@ import type { Env } from "../env";
 import { newId, parseJson } from "../http";
 import { deleteFile, GeminiError, generateJson, MODELS, transcribe, uploadAudio, type RawLine } from "./gemini";
 import { notify } from "../notify";
+import { getRecording, RECORDING_DAYS } from "../recordings";
 
 interface CallRow {
   id: string; company_id: string; lead_id: string | null; user_id: string; project_id: string | null; phone: string;
@@ -32,14 +33,14 @@ export async function processCall(env: Env, callId: string): Promise<void> {
       .bind(...keys.map((k) => fields[k]), Date.now(), callId).run();
   };
 
-  // 1. Transcribe (audio streams from R2 to Gemini's Files API).
+  // 1. Transcribe (audio streams from KV to Gemini's Files API).
   await set({ status: "transcribing", error: null });
-  const object = await env.RECORDINGS.get(call.recording_key);
+  const object = await getRecording(env, call.recording_key);
   if (!object) {
-    await set({ status: "failed", error: "Recording file is missing." });
+    await set({ status: "failed", error: `Recording file is missing (recordings are kept ${RECORDING_DAYS} days).` });
     return;
   }
-  const mime = call.recording_mime || object.httpMetadata?.contentType || "audio/ogg";
+  const mime = call.recording_mime || object.type || "audio/ogg";
   const file = await uploadAudio(env, object.body, object.size, mime);
   let raw: RawLine[];
   try {

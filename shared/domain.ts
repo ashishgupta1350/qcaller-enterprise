@@ -68,12 +68,12 @@ export function maskPhone(e164: string): string {
 /**
  * What the phone does after a call.
  * all: upload every call. leads: upload calls with CRM leads, keep the rest private.
- * choose: ask the rep after every call (the owner's default).
+ * choose (the default): calls with CRM leads upload automatically; the rep is asked about every other call.
  */
 export function uploadDecision(policy: UploadPolicy, isCrmLead: boolean): "upload" | "ask" | "skip" {
   if (policy === "all") return "upload";
   if (policy === "leads") return isCrmLead ? "upload" : "skip";
-  return "ask";
+  return isCrmLead ? "upload" : "ask";
 }
 
 // ---------- Time (IST) ----------

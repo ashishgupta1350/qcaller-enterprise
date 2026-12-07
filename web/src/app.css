@@ -152,3 +152,8 @@ ul.clean li { margin: 3px 0; }
   .page-head .large-title { font-size: 28px; }
   .drawer { top: 0; right: 0; bottom: 0; width: 100vw; border-radius: 0; }
 }
+
+/* Phone with a separate country code (PhoneInput in ui.tsx). */
+.phone-input { display: flex; gap: 8px; }
+.phone-input select.input { flex: 0 0 auto; width: 132px; min-height: 48px; font-size: 16px; border-radius: 16px; }
+.phone-input input.input { flex: 1; min-width: 0; }

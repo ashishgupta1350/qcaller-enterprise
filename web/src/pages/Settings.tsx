@@ -3,8 +3,8 @@ import { api, type SettingsView } from "../api";
 import { Field, Switch, useAction, useApp } from "../ui";
 
 const POLICIES: { id: SettingsView["upload_policy"]; title: string; text: string }[] = [
-  { id: "choose", title: "Rep chooses after each call", text: "QCaller asks “Send to CRM” or “Keep private” after every call. Recommended to start." },
-  { id: "leads", title: "Only calls with CRM leads", text: "Calls to and from numbers in the CRM upload automatically. Personal calls stay on the phone." },
+  { id: "choose", title: "CRM leads, rep chooses the rest", text: "Calls with CRM leads upload automatically. For any other call QCaller asks “Send to CRM” or “Keep private”. Recommended." },
+  { id: "leads", title: "Only calls with CRM leads", text: "Calls to and from numbers in the CRM upload automatically. Other calls stay on the phone without asking." },
   { id: "all", title: "All calls", text: "Every recorded call uploads. Unknown numbers become new leads for that rep." },
 ];
 

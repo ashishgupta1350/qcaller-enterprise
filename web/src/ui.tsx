@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { api, type Me } from "./api";
 
@@ -86,7 +87,7 @@ export function Loading({ error }: { error?: string | null }) {
 
 export function Modal({ title, onClose, children, foot }: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
   useEscape(onClose);
-  return (
+  return createPortal(
     <>
       <div className="modal-dim" onClick={onClose} />
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
@@ -94,13 +95,14 @@ export function Modal({ title, onClose, children, foot }: { title: string; onClo
         <div className="stack">{children}</div>
         {foot && <div className="foot">{foot}</div>}
       </div>
-    </>
+    </>,
+    document.body,
   );
 }
 
 export function Drawer({ onClose, children }: { onClose: () => void; children: ReactNode }) {
   useEscape(onClose);
-  return (
+  return createPortal(
     <>
       <div className="drawer-dim" onClick={onClose} />
       <aside className="drawer" role="dialog" aria-modal="true">
@@ -109,7 +111,8 @@ export function Drawer({ onClose, children }: { onClose: () => void; children: R
         </div>
         {children}
       </aside>
-    </>
+    </>,
+    document.body,
   );
 }
 
@@ -123,6 +126,62 @@ function useEscape(fn: () => void) {
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return <div className="field"><label>{label}</label>{children}</div>;
+}
+
+/** Country codes offered for lead phones: India first, then where NRI buyers usually are. */
+const COUNTRY_CODES: [string, string][] = [
+  ["+91", "India"], ["+971", "UAE"], ["+1", "USA / Canada"], ["+44", "UK"], ["+61", "Australia"], ["+65", "Singapore"],
+  ["+966", "Saudi Arabia"], ["+974", "Qatar"], ["+965", "Kuwait"], ["+968", "Oman"], ["+973", "Bahrain"], ["+64", "New Zealand"],
+  ["+49", "Germany"], ["+353", "Ireland"], ["+60", "Malaysia"], ["+852", "Hong Kong"], ["+977", "Nepal"], ["+27", "South Africa"],
+];
+const CODES_LONGEST_FIRST = COUNTRY_CODES.map(([c]) => c).sort((a, b) => b.length - a.length);
+
+/** Splits "+919812345210" into "+91" and "9812345210". Anything without a known code stays as the number, with +91. */
+function splitPhone(value: string): { code: string; number: string } {
+  const v = value.trim().replace(/^00/, "+");
+  if (!v.startsWith("+")) return { code: "+91", number: v };
+  const compact = "+" + v.slice(1).replace(/\D/g, "");
+  const code = CODES_LONGEST_FIRST.find((c) => compact.startsWith(c));
+  return code ? { code, number: compact.slice(code.length) } : { code: "+91", number: v };
+}
+
+/**
+ * Phone with a separate country code (default +91). Calls onChange with the full number ("+919812345210"),
+ * or "" while the number is empty. Pasting "+91 98123 45210" or "09812345210" into the number works too.
+ */
+export function PhoneInput({ value, onChange, autoFocus }: { value: string; onChange: (full: string) => void; autoFocus?: boolean }) {
+  const [code, setCode] = useState(() => splitPhone(value).code);
+  const [number, setNumber] = useState(() => splitPhone(value).number);
+  const emit = (c: string, n: string) => {
+    let digits = n.replace(/\D/g, "");
+    if (c === "+91" && digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+    onChange(digits ? c + digits : "");
+  };
+  const typeNumber = (raw: string) => {
+    if (/^\s*(\+|00)/.test(raw)) {
+      const split = splitPhone(raw);
+      setCode(split.code);
+      setNumber(split.number);
+      emit(split.code, split.number);
+      return;
+    }
+    setNumber(raw);
+    emit(code, raw);
+  };
+  const digits = number.replace(/\D/g, "").replace(/^0(?=\d{10}$)/, "");
+  const hint = code === "+91" && digits.length > 0 && digits.length !== 10 ? "Indian mobile numbers have 10 digits." : null;
+  return (
+    <>
+      <div className="phone-input">
+        <select className="input" aria-label="Country code" value={code} onChange={(e) => { setCode(e.target.value); emit(e.target.value, number); }}>
+          {COUNTRY_CODES.map(([c, name]) => <option key={c} value={c}>{c} {name}</option>)}
+        </select>
+        <input className="input" aria-label="Phone number" value={number} onChange={(e) => typeNumber(e.target.value)}
+          placeholder={code === "+91" ? "98XXXXXXXX" : "Phone number"} inputMode="tel" autoComplete="tel-national" autoFocus={autoFocus} />
+      </div>
+      {hint && <div className="tiny muted" style={{ marginTop: 4 }}>{hint}</div>}
+    </>
+  );
 }
 
 export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {

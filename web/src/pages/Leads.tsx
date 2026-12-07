@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Camera, FileSpreadsheet, Globe, Keyboard, Megaphone, Plus, Search, Upload } from "lucide-react";
 import { api, fmtAgo, fmtDateTime, type Lead, type LeadDetail, type Member, type Project } from "../api";
-import { Empty, Field, Loading, Modal, StageChip, useAction, useApp, useLoad } from "../ui";
+import { Empty, Field, Loading, Modal, PhoneInput, StageChip, useAction, useApp, useLoad } from "../ui";
 
 export function Leads() {
   const { isLeader, me, go, openLead } = useApp();
@@ -161,7 +161,7 @@ export function AddLead({ onClose, onCreated }: { onClose: () => void; onCreated
     <Modal title="Add lead" onClose={onClose} foot={<><button className="btn btn-glass" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy || !form.phone} onClick={save}>Add lead</button></>}>
       <div className="grid g2">
         <Field label="Name"><input className="input" value={form.name} onChange={set("name")} autoFocus /></Field>
-        <Field label="Phone"><input className="input" value={form.phone} onChange={set("phone")} placeholder="98XXXXXXXX" inputMode="tel" /></Field>
+        <Field label="Phone"><PhoneInput value={form.phone} onChange={(phone) => setForm((f) => ({ ...f, phone }))} /></Field>
       </div>
       <div className="grid g2">
         <Field label="Project">

@@ -9,7 +9,7 @@ import {
   addEvent, addNote, callView, createLead, getCall, getLead, leadDetail, listLeads, streamRecording, todayList, updateLead,
 } from "./leads";
 
-const MAX_RECORDING_BYTES = 95 * 1024 * 1024;
+import { MAX_RECORDING_BYTES, putRecording } from "../recordings";
 const AUDIO_EXT: Record<string, string> = { "audio/ogg": "ogg", "audio/opus": "opus", "audio/mp4": "m4a", "audio/m4a": "m4a", "audio/aac": "aac", "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/webm": "webm", "audio/flac": "flac" };
 
 export async function handleDevice(env: Env, request: Request, path: string, url: URL): Promise<Response> {
@@ -139,11 +139,11 @@ async function storeRecording(env: Env, user: User, callId: string, request: Req
   const mime = (request.headers.get("content-type") || "audio/ogg").split(";")[0].trim().toLowerCase();
   if (!AUDIO_EXT[mime]) throw new HttpError(415, "Unsupported audio type.");
   const length = Number(request.headers.get("content-length"));
-  if (!length || length > MAX_RECORDING_BYTES) throw new HttpError(413, "Recording is empty or larger than 95 MB.");
+  if (!length || length > MAX_RECORDING_BYTES) throw new HttpError(413, "Recording is empty or larger than 25 MB.");
   if (!request.body) throw new HttpError(400, "No audio received.");
   const key = `${user.company_id}/${user.id}/${callId}.${AUDIO_EXT[mime]}`;
-  // Stream straight into R2 (no buffering in the Worker).
-  await env.RECORDINGS.put(key, request.body, { httpMetadata: { contentType: mime } });
+  // Stream straight into KV (no buffering in the Worker).
+  await putRecording(env, key, request.body, mime, length);
   await env.DB.prepare("UPDATE calls SET recording_key = ?, recording_mime = ?, recording_bytes = ?, status = 'uploaded', updated_at = ? WHERE id = ?")
     .bind(key, mime, length, Date.now(), callId).run();
   await enqueue(env, user.company_id, "process_call", callId);

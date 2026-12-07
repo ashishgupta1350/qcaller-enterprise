@@ -32,7 +32,8 @@ describe("upload policy", () => {
     expect(uploadDecision("all", false)).toBe("upload");
     expect(uploadDecision("leads", true)).toBe("upload");
     expect(uploadDecision("leads", false)).toBe("skip");
-    expect(uploadDecision("choose", true)).toBe("ask");
+    expect(uploadDecision("choose", true)).toBe("upload");
+    expect(uploadDecision("choose", false)).toBe("ask");
   });
 });
 

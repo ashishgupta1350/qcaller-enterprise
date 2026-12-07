@@ -1,6 +1,7 @@
 export interface Env {
   DB: D1Database;
-  RECORDINGS: R2Bucket;
+  /** Call recordings (see recordings.ts). */
+  RECORDINGS: KVNamespace;
   ASSETS: Fetcher;
   /** Optional Cloudflare Email Routing binding for the daily report email. */
   EMAIL?: SendEmail;

@@ -3,6 +3,7 @@ import type { Env, User } from "../env";
 import { HttpError, newId, parseJson, str } from "../http";
 import { isLeader, scope } from "../auth";
 import { notify } from "../notify";
+import { getRecordingBytes, RECORDING_DAYS } from "../recordings";
 
 export interface LeadRow {
   id: string; company_id: string; project_id: string | null; name: string; phone: string; email: string | null; source: string;
@@ -283,18 +284,21 @@ export async function streamRecording(env: Env, call: CallRow, request: Request)
   if (!call.recording_key) throw new HttpError(404, "This call has no recording.");
   const range = request.headers.get("range");
   const match = range?.match(/bytes=(\d*)-(\d*)/);
-  const head = await env.RECORDINGS.head(call.recording_key);
-  if (!head) throw new HttpError(404, "Recording file is missing.");
-  const type = head.httpMetadata?.contentType || "audio/ogg";
+  // KV has no ranged reads; recordings are at most 25 MiB, so read it whole and slice.
+  const object = await getRecordingBytes(env, call.recording_key);
+  if (!object) throw new HttpError(404, `Recording is no longer stored (recordings are kept ${RECORDING_DAYS} days).`);
+  const { bytes, type } = object;
+  const size = bytes.byteLength;
   if (match && (match[1] || match[2])) {
-    const start = match[1] ? Number(match[1]) : Math.max(0, head.size - Number(match[2]));
-    const end = match[1] && match[2] ? Math.min(Number(match[2]), head.size - 1) : head.size - 1;
-    const object = await env.RECORDINGS.get(call.recording_key, { range: { offset: start, length: end - start + 1 } });
-    return new Response(object!.body, {
+    const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+    const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+    if (start >= size || start > end) {
+      return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+    }
+    return new Response(bytes.slice(start, end + 1), {
       status: 206,
-      headers: { "content-type": type, "content-range": `bytes ${start}-${end}/${head.size}`, "content-length": String(end - start + 1), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" },
+      headers: { "content-type": type, "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" },
     });
   }
-  const object = await env.RECORDINGS.get(call.recording_key);
-  return new Response(object!.body, { headers: { "content-type": type, "content-length": String(head.size), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" } });
+  return new Response(bytes, { headers: { "content-type": type, "content-length": String(size), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" } });
 }
