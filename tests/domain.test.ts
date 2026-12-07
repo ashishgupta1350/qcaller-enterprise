@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   checkImport, endOfIstDay, guessColumns, istDay, maskPhone, normalizePhone, overallScore, parseCsv,
-  priorityScore, todayReason, uploadDecision, type PriorityLead,
+  numberKey, priorityScore, todayReason, uploadDecision, type PriorityLead,
 } from "../shared/domain";
 
 const HOUR = 3_600_000;
@@ -87,5 +87,12 @@ describe("import", () => {
     expect(checks[0]).toMatchObject({ ok: true, value: { name: "Gupta, Ashish", phone: "+919876543210", notes: 'said "call later"' } });
     expect(checks[1]).toMatchObject({ ok: false, reason: "No valid phone number" });
     expect(checks[2]).toMatchObject({ ok: false, reason: "Duplicate in this file" });
+  });
+});
+
+describe("numberKey", () => {
+  it("matches QCaller's key (SHA-256 hex of the E.164 number)", async () => {
+    // Same value is pinned in QCaller's EnterpriseRulesTest.
+    expect(await numberKey("+919812345210")).toBe("246a05fe2a42d323cba582b400ca38a9a200a69450772bc537779218f0171573");
   });
 });

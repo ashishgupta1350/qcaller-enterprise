@@ -1,5 +1,5 @@
 // API for paired QCaller phones. Contract: docs/device-api.md.
-import { normalizePhone, maskPhone } from "../../../shared/domain";
+import { normalizePhone, maskPhone, numberKey } from "../../../shared/domain";
 import type { Env, User } from "../env";
 import { HttpError, body, json, str } from "../http";
 import { claimPairCode, deviceUser } from "../auth";
@@ -54,6 +54,8 @@ export async function handleDevice(env: Env, request: Request, path: string, url
     return json({ known: true, lead: mine ? { id: lead.id, name: lead.name, project_name: lead.project_name, phone_masked: maskPhone(phone) } : null });
   }
 
+  if (method === "GET" && path === "/api/device/lead-keys") return json({ items: await leadKeys(env, user), server_time: Date.now() });
+
   if (path === "/api/device/leads") {
     if (method === "GET") return json({ items: await listLeads(env, user, url) });
     if (method === "POST") return json(await leadDetail(env, user, (await createLead(env, user, await body(request), "phone")).id, seeScores), 201);
@@ -83,6 +85,20 @@ export async function handleDevice(env: Env, request: Request, path: string, url
   if ((m = path.match(/^\/api\/device\/calls\/([\w-]+)\/audio$/)) && method === "GET") return streamRecording(env, await getCall(env, user, m[1]), request);
 
   throw new HttpError(404, "Unknown phone API.");
+}
+
+/**
+ * The phone's leads as number keys (SHA-256 of the E.164 number, the same key QCaller computes), so QCaller knows a
+ * call is with a CRM lead however it was dialled, incoming calls included, without ever receiving the number.
+ * Reps get their assigned leads; owners and managers get all of the company's.
+ */
+async function leadKeys(env: Env, user: User) {
+  const rows = user.role === "rep"
+    ? await env.DB.prepare("SELECT id, name, phone FROM leads WHERE company_id = ? AND assigned_to = ? LIMIT 5000").bind(user.company_id, user.id).all<{ id: string; name: string; phone: string }>()
+    : await env.DB.prepare("SELECT id, name, phone FROM leads WHERE company_id = ? LIMIT 5000").bind(user.company_id).all<{ id: string; name: string; phone: string }>();
+  return Promise.all(rows.results.map(async (lead) => ({
+    key: await numberKey(lead.phone), lead_id: lead.id, name: lead.name, phone_masked: maskPhone(lead.phone),
+  })));
 }
 
 /** Call metadata from the phone. Idempotent on the phone's call id. Updates the lead's retry/follow-up state. */

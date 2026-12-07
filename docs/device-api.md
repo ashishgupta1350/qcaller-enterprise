@@ -71,6 +71,7 @@ Owners and managers get the real `phone`; reps get `null`.
 - `POST /api/device/leads/{id}/stage` `{ stage, lost_reason? }` → updated lead. `lost` needs a `lost_reason`.
 - `POST /api/device/leads/{id}/note` `{ text }` → `{ ok: true }`
 - `POST /api/device/leads/{id}/followup` `{ at: <ms or null>, reason?: "Call after 5 pm" }` → updated lead.
+- `GET /api/device/lead-keys` → `{ items: [{ key, lead_id, name, phone_masked }], server_time }`. `key` is the SHA-256 hex of the lead's E.164 number, so the phone never receives the number itself. Reps get their assigned leads; owners and managers get all of the company's. QCaller fetches it on every sync (app open and every 15 minutes) and treats any call whose number has a listed key as a CRM-lead call: incoming or outgoing, and however it was dialled.
 - `POST /api/device/lookup` `{ phone }` → `{ known: true, lead: { id, name, project_name, phone_masked } | null }` or `{ known: false, lead: null }`. Use it to decide the upload policy for calls that weren't started from Today, and to show the lead's name on incoming calls. `lead` is `null` when the number belongs to another rep's lead.
 
 ## After a call
@@ -121,7 +122,7 @@ Retry on network errors or `5xx` with back-off. Re-sending the same call id is s
 
 ## Upload policy (`settings.upload_policy`)
 
-| Policy | Call started from Today / a CRM lead (or `lookup` says known) | Any other call |
+| Policy | Call with a CRM lead (started from Today, in `lead-keys`, or `lookup` says known) | Any other call |
 |---|---|---|
 | `all` | upload | upload |
 | `leads` | upload | keep on phone only |

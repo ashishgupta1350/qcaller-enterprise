@@ -255,3 +255,9 @@ export interface RepDayStats {
   avg_score: number | null;
   criteria: Partial<Record<Criterion, number>>;
 }
+
+/** The phone's key for a number: SHA-256 hex of the E.164 number (EnterpriseRules.numberKey in QCaller). */
+export async function numberKey(e164: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(e164));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
