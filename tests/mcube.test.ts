@@ -354,14 +354,18 @@ describe.skipIf(!sqlite)("MCube ingest, polling, AI pipeline, and privacy", () =
         const owner: User = { id: "u_owner", company_id: "co_1", email: "owner@test.com", name: "Owner", role: "owner", manager_id: null, active: 1 };
         const rep: User = { id: "u_rep", company_id: "co_1", email: "rep@test.com", name: "Asha", role: "rep", manager_id: null, active: 1 };
 
-        // Owner sees both calls and unmasked numbers
+        // Owner sees answered calls by default (unanswered CANCEL hidden), with unmasked numbers
         const ownerList = await listMcubeCalls(env, owner, new URL("https://crm.test/api/mcube/calls"), true);
-        expect(ownerList.items).toHaveLength(2);
-        const doneCall = ownerList.items.find((c) => c.mcube_call_id === "mc_poll_1")!;
+        expect(ownerList.items).toHaveLength(1);
+        const doneCall = ownerList.items[0]!;
+        expect(doneCall.mcube_call_id).toBe("mc_poll_1");
         expect(doneCall.status).toBe("done");
         expect(doneCall.customer_phone).toBe("+919876543210");
         expect(doneCall.lead_name).toBe("Navneet");
         expect(doneCall.summary).toContain("3 BHK");
+
+        const allOwnerList = await listMcubeCalls(env, owner, new URL("https://crm.test/api/mcube/calls?include_unanswered=1"), true);
+        expect(allOwnerList.items).toHaveLength(2);
 
         const detail = mcubeCallView(await getMcubeCallRow(env, owner, doneCall.id), owner, true, true);
         expect(detail.transcript).toEqual([

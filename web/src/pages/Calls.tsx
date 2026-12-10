@@ -19,6 +19,7 @@ export function Calls({ tab = "qcaller" }: { tab?: "qcaller" | "mcube" }) {
   if (day) params.set("day", day);
   if (project) params.set("project", project);
   if (status) params.set("status", status);
+  if (status !== "no_recording") params.set("answered", "1");
   const { data, error, reload } = useLoad<{ items: Call[] }>(tab === "qcaller" ? `/api/calls?${params}` : null, [callsRevision]);
   const projects = useLoad<{ items: Project[] }>(tab === "qcaller" ? "/api/projects" : null);
   const team = useLoad<{ items: Member[] }>(tab === "qcaller" && isLeader ? "/api/team" : null);
@@ -70,7 +71,7 @@ export function Calls({ tab = "qcaller" }: { tab?: "qcaller" | "mcube" }) {
               {projects.data?.items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
             <select className="input" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
-              <option value="">Any status</option>
+              <option value="">Answered calls</option>
               <option value="ready">Ready</option><option value="transcribing">Transcribing</option><option value="analysing">Analysing</option>
               <option value="failed">Failed</option><option value="no_recording">No recording</option>
             </select>

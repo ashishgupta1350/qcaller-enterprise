@@ -172,10 +172,16 @@ export async function listMcubeCalls(env: Env, user: User, url: URL, repsSeeScor
   }
 
   const status = url.searchParams.get("status");
-  if (status) {
+  const includeUnanswered = url.searchParams.get("include_unanswered") === "1";
+  if (status === "unanswered") {
+    where.push("UPPER(m.dialstatus) NOT IN ('ANSWER', 'ANSWERED', 'CONNECTED')");
+  } else {
+    if (!includeUnanswered && status !== "no_recording") {
+      where.push("UPPER(m.dialstatus) IN ('ANSWER', 'ANSWERED', 'CONNECTED')");
+    }
     if (status === "processing") {
       where.push("m.status IN ('queued', 'downloading', 'transcribing', 'analysing')");
-    } else {
+    } else if (status) {
       where.push("m.status = ?");
       args.push(status);
     }

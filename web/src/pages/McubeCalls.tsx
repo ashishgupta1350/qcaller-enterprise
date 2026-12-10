@@ -91,11 +91,10 @@ export function McubeCallsView() {
           <option value="out">Outbound</option>
         </select>
         <select className="input" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
-          <option value="">Any status</option>
+          <option value="">Answered calls</option>
           <option value="processing">Processing</option>
           <option value="done">Done</option>
           <option value="failed">Failed</option>
-          <option value="no_recording">No recording</option>
         </select>
       </div>
 

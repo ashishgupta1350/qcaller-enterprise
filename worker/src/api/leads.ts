@@ -359,6 +359,8 @@ export async function listCalls(env: Env, user: User, url: URL, repsSeeScores: b
     const value = url.searchParams.get(param);
     if (value) { where.push(`${column} = ?`); args.push(value); }
   }
+  const answered = url.searchParams.get("answered");
+  if (answered === "1") where.push("c.answered = 1");
   const from = Number(url.searchParams.get("from"));
   if (from) { where.push("c.started_at >= ?"); args.push(from); }
   const day = url.searchParams.get("day");
