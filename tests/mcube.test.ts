@@ -114,6 +114,51 @@ describe("MCube parsing helpers", () => {
       durationSec: 180,
       recordingUrl: "https://recordings.mcube.com/mcubefiles110/appmcube/2026/12/8873/887312345.wav",
     });
+
+    // Real MCube clicktoconnect-list shape: duration="0", answeredtime="HH:MM:SS", agi_*_disconnect, landingnumber, BUSY with filename
+    const realAnswered = normalizeMcubeRecord({
+      callid: "95825709121796895712",
+      direction: "inbound",
+      dialstatus: "ANSWER",
+      agentname: "Devender",
+      emp_phone: "9050360059",
+      clicktocalldid: "8045741948",
+      landingnumber: "9217128999",
+      callfrom: "520",
+      callto: "9582570912",
+      groupname: "9217128999",
+      starttime: "2026-12-10 15:11:52",
+      endtime: "2026-12-10 15:13:15",
+      answeredtime: "00:00:47",
+      duration: "0",
+      disconnectedBy: null,
+      agi_cust_disconnect: "1",
+      agi_exe_disconnect: "0",
+      onhangupRequest: "secret-hook-url",
+      filename: "https://recordings.mcube.com/mcubefiles110/appmcube/2026/12/8873/95825709121796895712.wav",
+    });
+    expect(realAnswered).toMatchObject({
+      direction: "in",
+      did: "9217128999",
+      customerPhone: "+919582570912",
+      durationSec: 47,
+      disconnectedBy: "Customer",
+    });
+    expect(realAnswered?.rawPayload).not.toContain("secret-hook-url");
+
+    const realBusy = normalizeMcubeRecord({
+      callid: "83839470321796895832",
+      direction: "Outbound",
+      dialstatus: "BUSY",
+      callto: "8847386969",
+      starttime: "2026-12-10 15:13:54",
+      endtime: "2026-12-10 15:14:05",
+      answeredtime: "00:00:00",
+      duration: "0",
+      filename: "https://recordings.mcube.com/mcubefiles110/appmcube/2026/12/8873/83839470321796895832.wav",
+    });
+    expect(realBusy?.durationSec).toBe(0);
+    expect(realBusy?.recordingUrl).toBeNull();
   });
 
   it("parses JSON, form-urlencoded, and wrapped data webhook bodies", async () => {

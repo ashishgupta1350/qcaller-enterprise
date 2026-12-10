@@ -33,20 +33,20 @@ export interface NormalizedMcubeCall {
   rawPayload: string;
 }
 
-const MIME_TO_EXT: Record<string, string> = {
-  "audio/wav": "wav",
-  "audio/x-wav": "wav",
-  "audio/wave": "wav",
-  "audio/vnd.wave": "wav",
-  "audio/mpeg": "mp3",
-  "audio/mp3": "mp3",
-  "audio/ogg": "ogg",
-  "audio/opus": "opus",
-  "audio/mp4": "m4a",
-  "audio/m4a": "m4a",
-  "audio/aac": "aac",
-  "audio/webm": "webm",
-  "audio/flac": "flac",
+const CANONICAL_AUDIO_MIME: Record<string, { mime: string; ext: string }> = {
+  "audio/wav": { mime: "audio/wav", ext: "wav" },
+  "audio/x-wav": { mime: "audio/wav", ext: "wav" },
+  "audio/wave": { mime: "audio/wav", ext: "wav" },
+  "audio/vnd.wave": { mime: "audio/wav", ext: "wav" },
+  "audio/mpeg": { mime: "audio/mpeg", ext: "mp3" },
+  "audio/mp3": { mime: "audio/mpeg", ext: "mp3" },
+  "audio/ogg": { mime: "audio/ogg", ext: "ogg" },
+  "audio/opus": { mime: "audio/opus", ext: "opus" },
+  "audio/mp4": { mime: "audio/mp4", ext: "m4a" },
+  "audio/m4a": { mime: "audio/mp4", ext: "m4a" },
+  "audio/aac": { mime: "audio/aac", ext: "aac" },
+  "audio/webm": { mime: "audio/webm", ext: "webm" },
+  "audio/flac": { mime: "audio/flac", ext: "flac" },
 };
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -149,17 +149,29 @@ function parseDurationField(value: unknown): number | null {
 }
 
 export function computeMcubeDuration(raw: Record<string, unknown>, startedAt: number, answeredAt: number | null, endedAt: number | null, answered: boolean): number {
+  if (!answered) return 0;
+  // Real MCube `clicktoconnect-list` returns "duration": "0" while `answeredtime` holds "HH:MM:SS" (or seconds in webhooks).
+  const answeredAsDur = parseDurationField(field(raw, "answeredtime", "answered_time"));
+  if (answeredAsDur !== null) return answeredAsDur;
   const explicit = parseDurationField(field(raw, "duration_sec", "talktime", "callduration", "duration"));
-  if (explicit !== null) return explicit;
+  if (explicit !== null && explicit > 0) return explicit;
   if (answeredAt != null && endedAt != null && endedAt >= answeredAt) {
     return Math.round((endedAt - answeredAt) / 1000);
   }
-  const answeredAsDur = parseDurationField(field(raw, "answeredtime", "answered_time"));
-  if (answeredAsDur !== null) return answeredAsDur;
-  if (answered && endedAt != null && endedAt >= startedAt) {
+  if (endedAt != null && endedAt >= startedAt) {
     return Math.round((endedAt - startedAt) / 1000);
   }
   return 0;
+}
+
+function sanitizeRawPayload(raw: Record<string, unknown>): string {
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === null || v === undefined || v === "") continue;
+    if (/^on(call|hangup|answer|agent|sales)(request|response)$/i.test(k)) continue;
+    cleaned[k] = v;
+  }
+  return JSON.stringify(cleaned).slice(0, 8000);
 }
 
 export function normalizeMcubeRecord(raw: Record<string, unknown>, now = Date.now()): NormalizedMcubeCall | null {
@@ -180,23 +192,33 @@ export function normalizeMcubeRecord(raw: Record<string, unknown>, now = Date.no
   const endedAt = parseMcubeTimestamp(field(raw, "endtime", "end_time"));
   const durationSec = computeMcubeDuration(raw, startedAt, answeredAt, endedAt, answered);
 
+  const did = direction === "in"
+    ? cleanStr(field(raw, "landingnumber", "clicktocalldid", "displaynumber", "did"), 64)
+    : cleanStr(field(raw, "clicktocalldid", "displaynumber", "did", "landingnumber"), 64);
+
+  let disconnectedBy = cleanStr(field(raw, "disconnectedby", "disconnected_by"), 64);
+  if (!disconnectedBy) {
+    if (String(field(raw, "agi_cust_disconnect") ?? "") === "1") disconnectedBy = "Customer";
+    else if (String(field(raw, "agi_exe_disconnect") ?? "") === "1") disconnectedBy = "Executive";
+  }
+
   return {
     mcubeCallId,
     direction,
     dialstatus,
     agentName: cleanStr(field(raw, "agentname", "agent_name", "executivename", "executive_name"), 120),
     empPhone,
-    did: cleanStr(field(raw, "clicktocalldid", "did", "landingnumber"), 64),
+    did,
     groupName: cleanStr(field(raw, "groupname", "group_name", "department"), 120),
     customerPhone,
     customerPhoneRaw: customerRaw || "Unknown",
-    disconnectedBy: cleanStr(field(raw, "disconnectedby", "disconnected_by"), 64),
+    disconnectedBy,
     startedAt,
     answeredAt,
     endedAt,
     durationSec,
-    recordingUrl: isValidRecordingUrl(field(raw, "filename", "recording_url", "recording", "audio_url")),
-    rawPayload: JSON.stringify(raw).slice(0, 8000),
+    recordingUrl: answered ? isValidRecordingUrl(field(raw, "filename", "recording_url", "recording", "audio_url")) : null,
+    rawPayload: sanitizeRawPayload(raw),
   };
 }
 
@@ -329,7 +351,7 @@ export async function ingestMcubeCall(
 
 function inferMime(contentType: string | null, url: string): { mime: string; ext: string } {
   const clean = (contentType || "").split(";")[0].trim().toLowerCase();
-  if (clean && MIME_TO_EXT[clean]) return { mime: clean, ext: MIME_TO_EXT[clean] };
+  if (clean && CANONICAL_AUDIO_MIME[clean]) return CANONICAL_AUDIO_MIME[clean];
   const extMatch = new URL(url).pathname.toLowerCase().match(/\.([a-z0-9]{2,5})$/);
   const ext = extMatch && EXT_TO_MIME[extMatch[1]] ? extMatch[1] : "wav";
   return { mime: clean.startsWith("audio/") ? clean : EXT_TO_MIME[ext] || "audio/wav", ext };
@@ -558,7 +580,8 @@ export async function pollMcubeCalls(env: Env): Promise<McubePollResult> {
 
   try {
     for (let page = 0; page < maxPages; page++) {
-      const offset = page * limit;
+      // MCube `clicktoconnect-list` treats `offset` as a 0-based page index (0, 1, 2, ...).
+      const offset = page;
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },

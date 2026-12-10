@@ -122,7 +122,7 @@ export function mcubeCallView(row: McubeRow, viewer: User, repsSeeScores: boolea
     status: row.status,
     error: row.error,
     learning: row.learning,
-    has_recording: !!row.recording_key || !!row.recording_url,
+    has_recording: !!row.recording_key || (row.status !== "no_recording" && !!row.recording_url),
     has_recording_url: !!row.recording_url,
     summary: row.summary,
     score: hideScores ? null : row.score,
