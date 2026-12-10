@@ -24,7 +24,8 @@ interface AnalysisReply extends Omit<CallAnalysis, "interest"> {
 }
 
 const SYSTEM = `You are QCaller Enterprise's sales-call analyst for an Indian real-estate developer.
-Calls are in Hindi, English or Hinglish. Write everything you produce in clear, simple English.
+Calls are in Hindi, English or Hinglish (English words may appear phonetically in Devanagari in transcripts). Write everything you produce in clear, simple English.
+Always refer to speakers as "the rep" and "the customer" (or by their spoken names) — never write "S1" or "S2" in summaries or key points.
 Be specific and fair. Quote the transcript briefly as evidence. Never invent facts that are not in the transcript or the playbook.`;
 
 /** Full processing of one uploaded call. Throws GeminiError for retryable failures. */

@@ -8,9 +8,9 @@ import type { Env } from "../env";
 const BASE = "https://generativelanguage.googleapis.com";
 export const MODELS = {
   transcribe: "models/gemini-3.5-transcribe",
-  transcribeFallback: "gemini-3.1-flash-lite",
-  analysis: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"],
-  playbook: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"],
+  transcribeFallback: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+  analysis: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+  playbook: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
 };
 
 export class GeminiError extends Error {
@@ -115,10 +115,20 @@ export function linesFromInteraction(response: InteractionResponse): RawLine[] {
   return text ? [{ sec: 0, speaker: "", text }] : [];
 }
 
+/** Language preference for gemini-3.5-transcribe. Defaults to ["hi-IN"] so calls opening in English don't lock onto English and drop Hindi. */
+export function transcribeLanguageCodes(env: Env): string[] | undefined {
+  const raw = env.TRANSCRIBE_LANGUAGES?.trim();
+  if (!raw) return ["hi-IN"];
+  if (raw.toLowerCase() === "auto") return undefined;
+  const codes = raw.split(",").map((c) => c.trim()).filter(Boolean);
+  return codes.length ? codes : undefined;
+}
+
 /** Gemini Transcribe with speaker labels (diarization allows 30 minutes), then Flash-Lite as fallback. */
 export async function transcribe(env: Env, file: GeminiFile, durationSec: number): Promise<{ lines: RawLine[]; model: string }> {
   const timeout = Math.min(300_000, 30_000 + durationSec * 250);
   const diarize = durationSec <= 1_800;
+  const languageCodes = transcribeLanguageCodes(env);
   try {
     const response = await call(env, `${BASE}/v1beta/interactions`, {
       method: "POST",
@@ -126,7 +136,12 @@ export async function transcribe(env: Env, file: GeminiFile, durationSec: number
       body: JSON.stringify({
         model: env.TRANSCRIBE_MODEL || MODELS.transcribe,
         input: [{ type: "audio", uri: file.uri, mime_type: file.mimeType }],
-        generation_config: { transcription_config: { mode: diarize ? { type: "verbatim", diarization_mode: "speaker" } : "verbatim" } },
+        generation_config: {
+          transcription_config: {
+            ...(languageCodes ? { language_codes: languageCodes } : {}),
+            mode: diarize ? { type: "verbatim", diarization_mode: "speaker" } : "verbatim",
+          },
+        },
         store: false,
       }),
     }, timeout);
@@ -137,15 +152,15 @@ export async function transcribe(env: Env, file: GeminiFile, durationSec: number
     throw new GeminiError("Transcribe returned no text", true);
   } catch (error) {
     if (error instanceof GeminiError && !error.retryable && !error.message.includes("HTTP 400")) throw error;
-    const text = await generateText(env, [MODELS.transcribeFallback], [
+    const text = await generateText(env, MODELS.transcribeFallback, [
       { fileData: { mimeType: file.mimeType, fileUri: file.uri } },
-      { text: "Transcribe this phone call verbatim. Keep Hindi in Devanagari and English in English, as spoken. Start each speaker turn on a new line as 'A: ...' or 'B: ...'. Return only the transcript." },
+      { text: "Transcribe this phone call verbatim from start to finish. Speakers may switch between English and Hindi/Hinglish mid-call — transcribe EVERY word in both languages without skipping. Keep Hindi in Devanagari and English in English, as spoken. Start each speaker turn on a new line as 'A: ...' or 'B: ...'. Return only the transcript." },
     ], timeout);
     const lines = text.split(/\n+/).map((line) => {
       const match = line.match(/^\s*([AB])\s*:\s*(.*)$/);
       return match ? { sec: 0, speaker: match[1] === "A" ? "S1" : "S2", text: match[2] } : { sec: 0, speaker: "", text: line.trim() };
     }).filter((l) => l.text);
-    return { lines, model: MODELS.transcribeFallback };
+    return { lines, model: MODELS.transcribeFallback[0]! };
   }
 }
 

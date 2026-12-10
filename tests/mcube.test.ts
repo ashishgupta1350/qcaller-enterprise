@@ -175,6 +175,12 @@ describe("MCube parsing helpers", () => {
       callid: "c3", dialstatus: "CANCEL",
     });
   });
+
+  it("defaults Gemini transcribe language_codes to hi-IN to avoid dropping Hindi on English-opening calls", () => {
+    expect(gemini.transcribeLanguageCodes({} as Env)).toEqual(["hi-IN"]);
+    expect(gemini.transcribeLanguageCodes({ TRANSCRIBE_LANGUAGES: "auto" } as Env)).toBeUndefined();
+    expect(gemini.transcribeLanguageCodes({ TRANSCRIBE_LANGUAGES: "hi-IN, en-IN" } as Env)).toEqual(["hi-IN", "en-IN"]);
+  });
 });
 
 describe.skipIf(!sqlite)("MCube ingest, polling, AI pipeline, and privacy", () => {

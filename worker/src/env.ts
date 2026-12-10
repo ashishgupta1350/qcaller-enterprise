@@ -13,6 +13,8 @@ export interface Env {
   REPORT_FROM_EMAIL?: string;
   /** Model overrides, so a better or cheaper model can be swapped without a code change. */
   TRANSCRIBE_MODEL?: string;
+  /** Comma-separated BCP-47 language codes for gemini-3.5-transcribe (default "hi-IN"; set "auto" for auto-detect). */
+  TRANSCRIBE_LANGUAGES?: string;
   ANALYSIS_MODEL?: string;
   PLAYBOOK_MODEL?: string;
   /** MCube telephony integration (all optional; stored in .dev.vars locally and Wrangler secrets in production). */
