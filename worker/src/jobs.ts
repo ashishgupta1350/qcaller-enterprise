@@ -9,14 +9,15 @@ import { istDay } from "../../shared/domain";
 export type JobKind = "process_call" | "build_playbook" | "classify_interest" | "process_mcube_call";
 const MAX_ATTEMPTS = 5;
 
-export async function enqueue(env: Env, companyId: string, kind: JobKind, ref: string): Promise<void> {
+export async function enqueue(env: Env, companyId: string, kind: JobKind, ref: string, priority = false): Promise<void> {
   const now = Date.now();
+  const runAfter = priority ? 0 : now;
   await env.DB.prepare("DELETE FROM jobs WHERE kind = ? AND ref = ? AND status IN ('queued', 'failed')").bind(kind, ref).run();
   await env.DB.prepare(`INSERT INTO jobs (id, company_id, kind, ref, status, attempts, run_after, updated_at)
     SELECT ?, ?, ?, ?, 'queued', 0, ?, ?
     WHERE (? != 'process_call' OR EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ?))
       AND (? != 'process_mcube_call' OR EXISTS (SELECT 1 FROM mcube_calls WHERE id = ? AND company_id = ?))`)
-    .bind(newId("job"), companyId, kind, ref, now, now, kind, ref, companyId, kind, ref, companyId).run();
+    .bind(newId("job"), companyId, kind, ref, runAfter, now, kind, ref, companyId, kind, ref, companyId).run();
 }
 
 /** Runs due jobs one at a time until the time budget is spent. Called by the every-minute cron. */

@@ -19,11 +19,21 @@ export function CallAnalysisCards({
       <div className={`card glass ${learning ? "tint-lilac" : "tint-teal"}`}>
         <h3 className="call-review-heading">
           <span className="ai-dot" aria-hidden>✦</span>
-          <span className="grow">{a.sales_call === false ? "Not a sales call" : learning ? "Learning mode" : "AI review"}</span>
+          <span className="grow">{a.sales_call === false ? "Not a sales call" : learning ? "Smart summary" : "AI review"}</span>
+          {a.sales_call !== false && a.buyer_potential != null && (
+            <span className="chip tone-ai">Potential {a.buyer_potential}/10</span>
+          )}
           <Score value={score} learning={learning} />
         </h3>
         <p style={{ fontSize: 15.5 }}>{a.summary}</p>
-        {learning ? <p className="small muted" style={{ marginTop: 8 }}>This project is still learning, so calls feed the playbook and aren't scored yet.</p> : null}
+        {a.key_points && a.key_points.length > 0 && (
+          <ul className="clean small" style={{ marginTop: 10 }}>
+            {a.key_points.map((pt, i) => <li key={i}>{pt}</li>)}
+          </ul>
+        )}
+        {learning && a.sales_call !== false ? (
+          <p className="tiny muted" style={{ marginTop: 8 }}>Rubric scores and rep tips appear once a lead’s project has an active playbook (learning mode off).</p>
+        ) : null}
         {a.next_step && <p className="small" style={{ marginTop: 8 }}><b>Next step:</b> {a.next_step}</p>}
         {a.suggested_stage && <p className="small row" style={{ marginTop: 6, gap: 6 }}><b>Suggested stage:</b> <StageChip id={a.suggested_stage} /></p>}
         <InterestDetails interest={a.interest} />

@@ -139,7 +139,7 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
     const call = await getCall(env, user, m[1]);
     if (!call.recording_key) throw new HttpError(400, "This call has no recording.");
     await env.DB.prepare("UPDATE calls SET status = 'uploaded', error = NULL, updated_at = ? WHERE id = ?").bind(Date.now(), call.id).run();
-    await enqueue(env, user.company_id, "process_call", call.id);
+    await enqueue(env, user.company_id, "process_call", call.id, true);
     kickJobs(env, ctx);
     return json({ ok: true });
   }

@@ -166,7 +166,8 @@ export async function analyzeTranscript(env: Env, input: AnalyzeTranscriptInput)
     `Return one JSON object with these keys:
 - sales_call: true if this is a conversation with a property buyer or prospect, false for anything else (colleagues, vendors, personal, wrong number)
 - rep_speaker: the label of the sales rep (e.g. "S1"), or "" if unclear
-- summary: 2-4 sentences
+- summary: 2-5 concrete sentences covering what was actually discussed. Always include exact figures and specifics stated by either speaker: quoted prices/rates (exact rupee/lakh/crore amounts and units), sizes/areas (gaj, sq yd, sq ft, BHK), project/sector/location names, payment terms, timelines, buyer questions/objections, and commitments. Never replace stated numbers with vague phrases like "shared pricing details" or "discussed options".
+- key_points: 2-6 short, specific factual bullets capturing concrete details from the call (exact prices/rates quoted, unit/plot sizes, projects/sectors mentioned, key buyer questions/objections, next actions or dates). Keep numbers exact as spoken.
 - needs: {budget, configuration, timeline, purpose, financing} with only what the customer said. Preserve numbers, currency and BHK count. A unit's quoted price is not the buyer's budget. Leave unknown fields out.
 - buyer_potential: 1-10 (fit, funds, timing, willingness for a next step)
 - suggested_stage: one of ${STAGE_IDS.join(", ")}
@@ -196,6 +197,9 @@ ${learning
   const followup = salesCall && interest.purchase?.bucket !== "declined" ? planAiFollowup(reply.agreed_followup, interest.visit, lines, startedAt, now) : undefined;
   const analysis: CallAnalysis = {
     summary: String(reply.summary || ""),
+    key_points: Array.isArray(reply.key_points)
+      ? reply.key_points.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6)
+      : undefined,
     sales_call: salesCall,
     needs: reply.needs || {},
     buyer_potential: clamp(reply.buyer_potential, 1, 10) ?? 5,

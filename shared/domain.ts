@@ -262,6 +262,7 @@ export interface LeadInterest {
 
 export interface CallAnalysis {
   summary: string;
+  key_points?: string[];                            // concrete prices, sizes, locations, questions, objections and dates mentioned
   sales_call?: boolean;                             // false for colleagues, vendors, personal calls: not scored or learnt from
   needs: { budget?: string; configuration?: string; timeline?: string; purpose?: string; financing?: string };
   buyer_potential: number;                          // 1-10

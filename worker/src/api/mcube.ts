@@ -250,7 +250,7 @@ export async function retryMcubeCall(env: Env, user: User, id: string) {
   }
   await env.DB.prepare("UPDATE mcube_calls SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?")
     .bind(Date.now(), row.id).run();
-  await enqueue(env, user.company_id, "process_mcube_call", row.id);
+  await enqueue(env, user.company_id, "process_mcube_call", row.id, true);
   return { ok: true };
 }
 
