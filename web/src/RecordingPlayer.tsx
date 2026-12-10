@@ -6,7 +6,7 @@ function clock(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-export function RecordingPlayer({ callId, duration }: { callId: string; duration: number }) {
+export function RecordingPlayer({ callId, src, duration }: { callId: string; src?: string; duration: number }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -32,7 +32,7 @@ export function RecordingPlayer({ callId, duration }: { callId: string; duration
   return (
     <section className="card glass recording-card" aria-label="Call recording">
       <h3>Recording</h3>
-      <audio ref={audio} src={`/api/calls/${callId}/audio`} preload="metadata"
+      <audio ref={audio} src={src || `/api/calls/${callId}/audio`} preload="metadata"
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)} onError={() => { setPlaying(false); setFailed(true); }}
         onDurationChange={(event) => setLength(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}

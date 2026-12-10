@@ -13,7 +13,9 @@ export interface Ctx {
   go: (hash: string) => void;
   openLead: (id: string) => void;
   openCall: (id: string) => void;
+  openMcubeCall: (id: string) => void;
   callsRevision: number;
+  bumpCalls: () => void;
   reloadMe: () => Promise<void>;
 }
 export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
@@ -73,6 +75,20 @@ const CALL_STATUS: Record<string, [string, string]> = {
 };
 export function CallStatus({ status }: { status: string }) {
   const [label, tone] = CALL_STATUS[status] || [status, "tone-neutral"];
+  return <span className={`chip ${tone}`}>{label}</span>;
+}
+
+const MCUBE_STATUS: Record<string, [string, string]> = {
+  queued: ["Queued", "tone-info"],
+  downloading: ["Downloading", "tone-info"],
+  transcribing: ["Transcribing", "tone-ai"],
+  analysing: ["Analysing", "tone-ai"],
+  done: ["Done", "tone-ok"],
+  failed: ["Failed", "tone-bad"],
+  no_recording: ["No recording", "tone-neutral"],
+};
+export function McubeCallStatus({ status }: { status: string }) {
+  const [label, tone] = MCUBE_STATUS[status] || [status, "tone-neutral"];
   return <span className={`chip ${tone}`}>{label}</span>;
 }
 

@@ -230,3 +230,19 @@ ul.clean li { margin: 3px 0; }
 .phone-input { display: flex; gap: 8px; }
 .phone-input select.input { flex: 0 0 auto; width: 132px; min-height: 48px; font-size: 16px; border-radius: 16px; }
 .phone-input input.input { flex: 1; min-width: 0; }
+
+/* MCube live calls */
+.calls-tabs { min-width: 280px; }
+.calls-tabs button { padding: 7px 14px; font-size: 14px; white-space: nowrap; }
+.mcube-sync-bar { margin-bottom: 12px; }
+.mcube-sync-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.mcube-sync-meta { flex: 1 1 220px; min-width: 0; }
+.mcube-sync-actions { margin-left: auto; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@media (max-width: 900px) {
+  .page-head .actions { margin-left: 0; width: 100%; }
+  .calls-tabs { width: 100%; min-width: 0; }
+  .mcube-sync-actions { margin-left: 0; }
+}

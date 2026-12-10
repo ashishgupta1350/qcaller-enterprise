@@ -8,6 +8,7 @@ import { Leads } from "./pages/Leads";
 import { Import } from "./pages/Import";
 import { LeadDrawer } from "./pages/LeadDetail";
 import { Calls, CallDrawer } from "./pages/Calls";
+import { McubeCallDrawer } from "./pages/McubeCalls";
 import { Projects, ProjectPage } from "./pages/Projects";
 import { Team } from "./pages/Team";
 import { Reports } from "./pages/Reports";
@@ -28,6 +29,7 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const [lead, setLead] = useState<string | null>(null);
   const [call, setCall] = useState<string | null>(null);
+  const [mcubeCall, setMcubeCall] = useState<string | null>(null);
   const [callsRevision, setCallsRevision] = useState(0);
   const [more, setMore] = useState(false);
   const hash = useHash();
@@ -56,9 +58,11 @@ export function App() {
       stageLabel: (id) => labels[id] || id,
       toast,
       go: (h) => { location.hash = h; },
-      openLead: (id) => { setCall(null); setLead(id); },
-      openCall: (id) => setCall(id),
+      openLead: (id) => { setCall(null); setMcubeCall(null); setLead(id); },
+      openCall: (id) => { setMcubeCall(null); setCall(id); },
+      openMcubeCall: (id) => { setCall(null); setMcubeCall(id); },
       callsRevision,
+      bumpCalls: () => setCallsRevision((revision) => revision + 1),
       reloadMe: loadMe,
     };
   }, [me, toast, loadMe, callsRevision]);
@@ -109,7 +113,7 @@ export function App() {
             {section === "/" && <Dashboard />}
             {path === "/leads" && <Leads />}
             {path === "/leads/import" && <Import />}
-            {section === "/calls" && <Calls />}
+            {section === "/calls" && <Calls tab={path === "/calls/mcube" ? "mcube" : "qcaller"} />}
             {section === "/projects" && (projectMatch ? <ProjectPage id={projectMatch[1]} /> : <Projects />)}
             {section === "/team" && ctx.isOwner && <Team />}
             {section === "/reports" && <Reports />}
@@ -140,6 +144,7 @@ export function App() {
         setCall((current) => current === call ? null : current);
         setCallsRevision((revision) => revision + 1);
       }} />}
+      {mcubeCall && <McubeCallDrawer key={mcubeCall} id={mcubeCall} onClose={() => setMcubeCall(null)} />}
       {toastMsg && <div className={`toast-fixed${toastMsg.bad ? " bad" : ""}`} role="status">{toastMsg.text}</div>}
     </AppCtx.Provider>
   );

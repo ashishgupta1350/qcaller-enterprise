@@ -37,6 +37,24 @@ export interface Call {
   summary: string | null; score: number | null; analysis: CallAnalysis | null; phone: string | null; phone_masked: string; has_recording: boolean;
   rep_note: string | null; transcript?: { sec: number; speaker: string; text: string }[];
 }
+export type McubeStatus = "queued" | "downloading" | "transcribing" | "analysing" | "done" | "failed" | "no_recording";
+export interface McubeCall {
+  id: string; mcube_call_id: string;
+  lead_id: string | null; lead_name: string | null; lead_stage: string | null; lead_project_name: string | null; lead_rep_name: string | null;
+  lead_budget?: string | null; lead_configuration?: string | null; lead_purpose?: string | null; lead_buyer_potential?: number | null; lead_notes?: string | null;
+  direction: "in" | "out"; dialstatus: string; agent_name: string | null; emp_phone: string | null; emp_phone_masked: string | null;
+  did: string | null; group_name: string | null; customer_phone: string | null; customer_phone_masked: string; disconnected_by: string | null;
+  started_at: number; answered_at: number | null; ended_at: number | null; duration_sec: number;
+  ingest_source: "webhook" | "poll"; status: McubeStatus; error: string | null; learning: number;
+  has_recording: boolean; has_recording_url: boolean; summary: string | null; score: number | null; analysis: CallAnalysis | null;
+  transcript?: { sec: number; speaker: string; text: string }[];
+  created_at: number; updated_at: number;
+}
+export interface McubeSyncState {
+  api_configured: boolean; webhook_configured: boolean; forward_configured: boolean;
+  last_poll_at: number | null; last_success_at: number | null; last_error: string | null; last_synced_count: number; last_webhook_at: number | null;
+}
+export interface McubeCallsResponse { items: McubeCall[]; sync: McubeSyncState }
 export interface LeadDetail { lead: Lead; events: { id: string; kind: string; data: Record<string, unknown>; created_at: number; user_name: string | null }[]; calls: Call[] }
 export interface Member { id: string; email: string | null; name: string; role: Role; active: number; phones: number; phone_last_seen: number | null; open_leads: number; created_at: number }
 export interface Device { id: string; user_id: string; user_name: string; label: string | null; app_version: string | null; created_at: number; last_seen_at: number }
