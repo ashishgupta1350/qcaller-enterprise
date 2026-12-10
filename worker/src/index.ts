@@ -4,12 +4,13 @@ import { HttpError, body, json, str } from "./http";
 import { endSession, sessionUser, startSession, userForEmail, verifyGoogleToken, isLeader } from "./auth";
 import { enqueue, runDailyReports, runJobs } from "./jobs";
 import { handleDevice } from "./api/device";
+import { deleteCall, purgeDeletedRecordings } from "./api/call-deletion";
 import {
   addNote, assignMany, callView, createLead, getCall, importLeads, leadDetail, listCalls, listLeads, streamRecording, todayList, updateLead,
 } from "./api/leads";
 import {
   activatePlaybook, addMember, addSource, dashboard, deleteSource, editPlaybook, getSettings, knowledge, listDevices, listProjects, listTeam,
-  pairCode, removeDevice, reports, requestPlaybook, runReportsNow, saveProject, setLearning, settingsView, updateMember, updateSettings, uploadSourceFile,
+  pairCode, removeDevice, reportActivity, reports, requestPlaybook, runReportsNow, saveProject, setLearning, settingsView, updateMember, updateSettings, uploadSourceFile,
 } from "./api/admin";
 import { istDay } from "../../shared/domain";
 
@@ -39,6 +40,7 @@ export default {
       return;
     }
     ctx.waitUntil(runJobs(env, 13 * 60_000));
+    ctx.waitUntil(purgeDeletedRecordings(env));
   },
 } satisfies ExportedHandler<Env>;
 
@@ -117,7 +119,10 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
 
   // Calls
   if (method === "GET" && path === "/api/calls") return json({ items: await listCalls(env, user, url, seeScores) });
-  if ((m = path.match(/^\/api\/calls\/([\w-]+)$/)) && method === "GET") return json(callView(await getCall(env, user, m[1]), user, seeScores, true));
+  if ((m = path.match(/^\/api\/calls\/([\w-]+)$/))) {
+    if (method === "GET") return json(callView(await getCall(env, user, m[1]), user, seeScores, true));
+    if (method === "DELETE") return json(await deleteCall(env, user, m[1]));
+  }
   if ((m = path.match(/^\/api\/calls\/([\w-]+)\/audio$/)) && method === "GET") return streamRecording(env, await getCall(env, user, m[1]), request);
   if ((m = path.match(/^\/api\/calls\/([\w-]+)\/retry$/)) && method === "POST") {
     if (!isLeader(user)) throw new HttpError(403, "Only the owner can re-run analysis.");
@@ -156,6 +161,7 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
   // Dashboard and reports
   if (method === "GET" && path === "/api/dashboard") return json(await dashboard(env, user, url.searchParams.get("day") || istDay(Date.now())));
   if (method === "GET" && path === "/api/reports") return json({ items: await reports(env, user, url) });
+  if (method === "GET" && path === "/api/reports/activity") return json(await reportActivity(env, user, url.searchParams.get("day") || istDay(Date.now())));
   if (method === "POST" && path === "/api/reports/run") return json(await runReportsNow(env, user, str((await body(request)).day, 10)));
 
   throw new HttpError(404, "Not found.");

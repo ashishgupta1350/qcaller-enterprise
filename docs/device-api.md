@@ -46,6 +46,10 @@ Stage ids are fixed: `new, contacted, interested, visit_booked, visit_done, nego
 
 `GET /api/device/today` → `{ "items": [Lead + reason + priority], "server_time": … }`, already sorted (highest priority first).
 
+`GET /api/device/activity?day=YYYY-MM-DD` → `{ day, stats, calls, review }`. Always limited to the paired user's calls for the selected IST day. `calls` contains the 200 most recent records for that day without phone numbers. `review` is the saved end-of-day AI summary when available and allowed by company settings.
+
+`GET /api/device/followups` → `{ items: [{ id, name, next_call_at }] }` for the paired rep's open leads with follow-ups in the next 30 days. The phone uses this to schedule local reminders.
+
 `reason`: `"new"` (never called), `"followup"` (`next_call_at` is today or overdue), `"retry"` (unanswered, retry gap passed).
 
 Lead object (same shape in `today`, `leads`, `leads/{id}`):
@@ -65,8 +69,12 @@ Owners and managers get the real `phone`; reps get `null`.
 ## Leads
 
 - `GET /api/device/leads?q=&stage=` → `{ items: [Lead] }`, the rep's own leads.
+- `GET /api/device/leads?page=1` → `{ items: [Lead], next_cursor: string | null }`, up to 200 leads per page across all stages. Continue with `page=1&after=<next_cursor>`, keeping any filters the same, until the cursor is null.
 - `POST /api/device/leads` `{ name, phone, project_id?, budget?, configuration?, purpose?, notes? }` → `201` lead detail. This adds a walk-in lead, always assigned to the caller. Returns `409` if the number is already in the CRM.
+
+`PUT /api/device/calls/:id/details` records the calling rep's after-call choices on the linked lead. Send any of `stage`, `lost_reason`, `budget`, `configuration`, and `next_call_at` (Unix time in milliseconds). Omit fields the rep left blank. A supplied `next_call_at: null` explicitly clears the follow-up. Save these choices before uploading the recording when possible. The settings are authoritative even if audio was already uploaded. The response is the updated lead.
 - `GET /api/device/leads/{id}` → `{ lead, events: [{ id, kind, data, created_at, user_name }], calls: [Call] }`
+- `PUT /api/device/leads/{id}` `{ budget?, configuration?, purpose? }` → updated lead. Omitted fields keep their current values. Send an empty string to clear a field.
 - `GET /api/device/leads/{id}/dial` → `{ phone: "+91…" }`. It's logged as a dial event. Use it only to start the call.
 - `POST /api/device/leads/{id}/stage` `{ stage, lost_reason? }` → updated lead. `lost` needs a `lost_reason`.
 - `POST /api/device/leads/{id}/note` `{ text }` → `{ ok: true }`
@@ -97,12 +105,15 @@ Owners and managers get the real `phone`; reps get `null`.
 
 The server updates the lead: attempts count, last call, and `new → contacted` when answered. A number not yet in the CRM becomes a new lead assigned to this rep. If `upload` is `true`, send the recording.
 
+If an owner deleted this call in the CRM, a retry returns `status: "deleted"` and `upload: false`. Keep any on-device recording under the phone's normal retention rules.
+
 **2. Recording**
 
 `PUT /api/device/calls/{call_id}/recording`, raw audio body, with headers `Content-Type: audio/ogg` (or `audio/mp4`, `audio/mpeg`, `audio/wav`, `audio/webm`, `audio/flac`, `audio/aac`, `audio/opus`) and an exact `Content-Length`. Maximum 25 MB. The server keeps the audio 14 days; transcripts and scores are kept for good.
 → `{ ok: true, status: "uploaded" }`. The server transcribes and analyses it, which takes a minute or two.
 
 Retry on network errors or `5xx` with back-off. Re-sending the same call id is safe. Once status is past `metadata`, the server answers `ok` without storing it again.
+An upload retried after deletion returns `{ ok: true, status: "deleted" }` without storing audio.
 
 **3. Result** (optional, for the lead screen)
 

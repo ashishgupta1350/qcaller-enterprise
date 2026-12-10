@@ -1,10 +1,10 @@
 // Team, settings, projects + knowledge base, dashboard and reports (web CRM).
-import { CRITERIA, STAGES, istDay, startOfIstDay, type Playbook } from "../../../shared/domain";
+import { CRITERIA, STAGES, istDay, type Playbook, type RepDayStats } from "../../../shared/domain";
 import type { Env, User } from "../env";
 import { HttpError, newId, parseJson, str } from "../http";
 import { createPairCode, isLeader, requireRole, scope } from "../auth";
 import { enqueue } from "../jobs";
-import { buildDailyReports, repDayStats } from "../ai/pipeline";
+import { buildDailyReports, repDayStats, reportDayStart, reportPeople } from "../ai/pipeline";
 import { extractDocument } from "../ai/gemini";
 
 // ---------- Settings ----------
@@ -234,16 +234,28 @@ export async function setLearning(env: Env, user: User, projectId: string, learn
 
 // ---------- Dashboard and reports ----------
 
+function visibleStats(stats: RepDayStats, showScores: boolean): RepDayStats {
+  return showScores ? stats : { ...stats, avg_score: null, criteria: {} };
+}
+
+export async function reportActivity(env: Env, user: User, day: string) {
+  const from = reportDayStart(day);
+  const showScores = isLeader(user) || !!(await getSettings(env, user.company_id)).reps_see_scores;
+  const people = await reportPeople(env, user.company_id, from, scope(user, "u.id"));
+  const activity = await Promise.all(people.map(async person => ({
+    ...person,
+    stats: visibleStats(await repDayStats(env, user.company_id, person.id, from), showScores),
+  })));
+  return { day, people: activity };
+}
+
 export async function dashboard(env: Env, user: User, day: string) {
-  const from = startOfIstDay(Date.parse(`${day}T12:00:00+05:30`));
-  const s = scope(user, "u.id");
-  const people = await env.DB.prepare(`SELECT u.id, u.name, u.role FROM users u WHERE u.company_id = ? AND u.active = 1 AND u.role = 'rep' AND ${s.sql} ORDER BY u.name`)
-    .bind(user.company_id, ...s.args).all<{ id: string; name: string; role: string }>();
-  const reps = [];
-  for (const person of people.results) reps.push({ ...person, stats: await repDayStats(env, person.id, day) });
+  const from = reportDayStart(day);
+  const { people: reps } = await reportActivity(env, user, day);
   const ls = scope(user, "assigned_to");
   const pipeline = await env.DB.prepare(`SELECT stage, COUNT(*) AS n FROM leads WHERE company_id = ? AND ${ls.sql} GROUP BY stage`).bind(user.company_id, ...ls.args).all();
-  const fresh = await env.DB.prepare(`SELECT COUNT(*) AS n FROM leads WHERE company_id = ? AND ${ls.sql} AND created_at >= ?`).bind(user.company_id, ...ls.args, from).first<{ n: number }>();
+  const fresh = await env.DB.prepare(`SELECT COUNT(*) AS n FROM leads WHERE company_id = ? AND ${ls.sql} AND created_at >= ? AND created_at < ?`)
+    .bind(user.company_id, ...ls.args, from, from + 86_400_000).first<{ n: number }>();
   const unassigned = isLeader(user)
     ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM leads WHERE company_id = ? AND assigned_to IS NULL AND stage NOT IN ('booked','lost')").bind(user.company_id).first<{ n: number }>())?.n ?? 0
     : 0;
@@ -262,7 +274,29 @@ export async function reports(env: Env, user: User, url: URL) {
     `SELECT r.id, r.user_id, u.name AS user_name, r.day, r.stats, r.ai, r.created_at FROM daily_reports r JOIN users u ON u.id = r.user_id
      WHERE ${where.join(" AND ")} ORDER BY r.day DESC, u.name LIMIT 200`,
   ).bind(...args).all<{ stats: string; ai: string | null }>();
-  return rows.results.map((r) => ({ ...r, stats: parseJson(r.stats, {}), ai: parseJson(r.ai, null) }));
+  const showScores = isLeader(user) || !!(await getSettings(env, user.company_id)).reps_see_scores;
+  return rows.results.map((r) => ({
+    ...r,
+    stats: visibleStats(parseJson<RepDayStats>(r.stats, {} as RepDayStats), showScores),
+    ai: showScores ? parseJson(r.ai, null) : null,
+  }));
+}
+
+export async function phoneActivity(env: Env, user: User, day: string, repsSeeScores: boolean) {
+  const from = reportDayStart(day);
+  const canSeeReview = isLeader(user) || repsSeeScores;
+  const [summary, calls, report] = await Promise.all([
+    repDayStats(env, user.company_id, user.id, from),
+    env.DB.prepare(
+      `SELECT c.id, c.lead_id, l.name AS lead_name, c.direction, c.started_at, c.duration_sec, c.answered
+       FROM calls c LEFT JOIN leads l ON l.id = c.lead_id AND l.company_id = c.company_id
+       WHERE c.company_id = ? AND c.user_id = ? AND c.started_at >= ? AND c.started_at < ?
+       ORDER BY c.started_at DESC, c.id DESC LIMIT 200`,
+    ).bind(user.company_id, user.id, from, from + 86_400_000).all(),
+    canSeeReview ? env.DB.prepare("SELECT ai FROM daily_reports WHERE company_id = ? AND user_id = ? AND day = ?")
+      .bind(user.company_id, user.id, day).first<{ ai: string | null }>() : null,
+  ]);
+  return { day, stats: visibleStats(summary, canSeeReview), calls: calls.results, review: parseJson(report?.ai, null) };
 }
 
 export async function runReportsNow(env: Env, user: User, day?: string | null) {

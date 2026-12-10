@@ -1,12 +1,12 @@
 // API for paired QCaller phones. Contract: docs/device-api.md.
-import { normalizePhone, maskPhone, numberKey } from "../../../shared/domain";
+import { normalizePhone, maskPhone, numberKey, istDay } from "../../../shared/domain";
 import type { Env, User } from "../env";
 import { HttpError, body, json, str } from "../http";
 import { claimPairCode, deviceUser } from "../auth";
 import { enqueue } from "../jobs";
-import { getSettings, listProjects, settingsView } from "./admin";
+import { getSettings, listProjects, phoneActivity, settingsView } from "./admin";
 import {
-  addEvent, addNote, callView, createLead, getCall, getLead, leadDetail, listLeads, streamRecording, todayList, updateLead,
+  addEvent, addNote, callView, createLead, getCall, getLead, leadDetail, listLeadPage, listLeads, streamRecording, todayList, updateLead,
 } from "./leads";
 
 import { MAX_RECORDING_BYTES, putRecording } from "../recordings";
@@ -38,6 +38,18 @@ export async function handleDevice(env: Env, request: Request, path: string, url
     return json({ ok: true });
   }
   if (method === "GET" && path === "/api/device/today") return json({ items: await todayList(env, user), server_time: Date.now() });
+  if (method === "GET" && path === "/api/device/activity") {
+    return json(await phoneActivity(env, user, url.searchParams.get("day") || istDay(Date.now()), seeScores));
+  }
+  if (method === "GET" && path === "/api/device/followups") {
+    const now = Date.now();
+    const due = await env.DB.prepare(
+      `SELECT id, name, next_call_at FROM leads
+       WHERE company_id = ? AND assigned_to = ? AND stage NOT IN ('booked', 'lost') AND next_call_at > ? AND next_call_at <= ?
+       ORDER BY next_call_at`,
+    ).bind(user.company_id, user.id, now, now + 30 * 86_400_000).all();
+    return json({ items: due.results, server_time: now });
+  }
   if (method === "GET" && path === "/api/device/notifications") {
     const since = Number(url.searchParams.get("since")) || Date.now() - 86_400_000;
     const rows = await env.DB.prepare("SELECT id, kind, title, body, lead_id, call_id, created_at FROM notifications WHERE user_id = ? AND created_at > ? ORDER BY created_at LIMIT 50")
@@ -57,10 +69,18 @@ export async function handleDevice(env: Env, request: Request, path: string, url
   if (method === "GET" && path === "/api/device/lead-keys") return json({ items: await leadKeys(env, user), server_time: Date.now() });
 
   if (path === "/api/device/leads") {
-    if (method === "GET") return json({ items: await listLeads(env, user, url) });
+    if (method === "GET") {
+      return json(url.searchParams.get("page") === "1" ? await listLeadPage(env, user, url) : { items: await listLeads(env, user, url) });
+    }
     if (method === "POST") return json(await leadDetail(env, user, (await createLead(env, user, await body(request), "phone")).id, seeScores), 201);
   }
-  if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)$/)) && method === "GET") return json(await leadDetail(env, user, m[1], seeScores));
+  if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)$/))) {
+    if (method === "GET") return json(await leadDetail(env, user, m[1], seeScores));
+    if (method === "PUT") {
+      const { budget, configuration, purpose } = await body(request);
+      return json(await updateLead(env, user, m[1], { budget, configuration, purpose }));
+    }
+  }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/dial$/)) && method === "GET") {
     const lead = await getLead(env, user, m[1]);
     await addEvent(env, lead, user.id, "dial", {});
@@ -68,7 +88,7 @@ export async function handleDevice(env: Env, request: Request, path: string, url
   }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/stage$/)) && method === "POST") {
     const input = await body(request);
-    return json(await updateLead(env, user, m[1], { stage: input.stage, lost_reason: input.lost_reason }));
+    return json(await updateLead(env, user, m[1], { stage: input.stage, lost_reason: input.lost_reason, stage_confirmed: true }));
   }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/note$/)) && method === "POST") {
     await addNote(env, user, m[1], str((await body(request)).text, 4000));
@@ -80,6 +100,17 @@ export async function handleDevice(env: Env, request: Request, path: string, url
   }
 
   if (method === "POST" && path === "/api/device/calls") return json(await recordCall(env, user, await body(request)));
+  if ((m = path.match(/^\/api\/device\/calls\/([\w-]+)\/details$/)) && method === "PUT") {
+    const call = await getCall(env, user, m[1]);
+    if (call.user_id !== user.id || !call.lead_id) throw new HttpError(404, "Call not found.");
+    const input = await body(request);
+    return json(await updateLead(env, user, call.lead_id, {
+      stage: input.stage, lost_reason: input.lost_reason, stage_confirmed: input.stage !== undefined,
+      budget: str(input.budget, 120) ?? undefined, configuration: str(input.configuration, 120) ?? undefined,
+      next_call_at: input.next_call_at,
+      next_call_reason: input.stage === "visit_booked" ? "Rep · Site visit scheduled" : "Rep · Follow-up scheduled",
+    }, call.id));
+  }
   if ((m = path.match(/^\/api\/device\/calls\/([\w-]+)\/recording$/)) && method === "PUT") return json(await storeRecording(env, user, m[1], request));
   if ((m = path.match(/^\/api\/device\/calls\/([\w-]+)$/)) && method === "GET") return json(callView(await getCall(env, user, m[1]), user, seeScores, true));
   if ((m = path.match(/^\/api\/device\/calls\/([\w-]+)\/audio$/)) && method === "GET") return streamRecording(env, await getCall(env, user, m[1]), request);
@@ -107,6 +138,8 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
   if (!/^c-[\w-]{3,80}$/.test(id)) throw new HttpError(400, "Bad call id.");
   const existing = await env.DB.prepare("SELECT id, lead_id, status FROM calls WHERE id = ? AND company_id = ?").bind(id, user.company_id).first<{ id: string; lead_id: string | null; status: string }>();
   if (existing) return { call_id: existing.id, lead_id: existing.lead_id, status: existing.status, upload: existing.status === "metadata" };
+  const deleted = { call_id: id, lead_id: null, status: "deleted", upload: false };
+  if (await env.DB.prepare("SELECT 1 FROM deleted_calls WHERE id = ? AND company_id = ?").bind(id, user.company_id).first()) return deleted;
 
   const phone = normalizePhone(str(input.phone));
   if (!phone) throw new HttpError(400, "Bad phone number.");
@@ -128,20 +161,22 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
 
   const now = Date.now();
   const first = lead.last_call_at == null;
-  const dueCleared = lead.next_call_at != null && lead.next_call_at <= now + 3_600_000;
-  await env.DB.batch([
+  const dueCleared = lead.next_call_at != null && lead.next_call_at <= startedAt + duration * 1000 + 3_600_000;
+  const [insert] = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO calls (id, company_id, lead_id, user_id, project_id, phone, direction, started_at, duration_sec, answered, status, rep_note, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(id, user.company_id, lead.id, user.id, lead.project_id, phone, direction, startedAt, duration, answered, hasRecording ? "metadata" : "no_recording", str(input.note, 2000), now, now),
     env.DB.prepare(
       `UPDATE leads SET last_call_at = ?, attempts = ?, stage = CASE WHEN ? = 1 AND stage = 'new' THEN 'contacted' ELSE stage END,
-         next_call_at = CASE WHEN ? = 1 THEN NULL ELSE next_call_at END, next_call_reason = CASE WHEN ? = 1 THEN NULL ELSE next_call_reason END, updated_at = ? WHERE id = ?`,
-    ).bind(startedAt, answered ? 0 : lead.attempts + 1, answered, dueCleared ? 1 : 0, dueCleared ? 1 : 0, now, lead.id),
+         next_call_at = CASE WHEN ? = 1 THEN NULL ELSE next_call_at END, next_call_reason = CASE WHEN ? = 1 THEN NULL ELSE next_call_reason END, updated_at = ?
+         WHERE id = ? AND EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ?)`,
+    ).bind(startedAt, answered ? 0 : lead.attempts + 1, answered, dueCleared ? 1 : 0, dueCleared ? 1 : 0, now, lead.id, id, user.company_id),
   ]);
-  await addEvent(env, lead, user.id, "call", { call_id: id, direction, answered: !!answered, duration_sec: duration, first });
-  if (answered && lead.stage === "new") await addEvent(env, lead, user.id, "stage", { from: "new", to: "contacted", auto: true });
-  if (str(input.note)) await addEvent(env, lead, user.id, "note", { text: str(input.note, 2000) });
+  if (!insert.meta.changes) return deleted;
+  await addEvent(env, lead, user.id, "call", { call_id: id, direction, answered: !!answered, duration_sec: duration, first }, id);
+  if (answered && lead.stage === "new") await addEvent(env, lead, user.id, "stage", { call_id: id, from: "new", to: "contacted", auto: true }, id);
+  if (str(input.note)) await addEvent(env, lead, user.id, "note", { call_id: id, text: str(input.note, 2000) }, id);
   return { call_id: id, lead_id: lead.id, status: hasRecording ? "metadata" : "no_recording", upload: hasRecording };
 }
 
@@ -150,7 +185,12 @@ interface LeadState { id: string; company_id: string; project_id: string | null;
 async function storeRecording(env: Env, user: User, callId: string, request: Request) {
   const call = await env.DB.prepare("SELECT id, status, recording_key FROM calls WHERE id = ? AND company_id = ? AND user_id = ?").bind(callId, user.company_id, user.id)
     .first<{ id: string; status: string; recording_key: string | null }>();
-  if (!call) throw new HttpError(404, "Send the call details first.");
+  if (!call) {
+    if (await env.DB.prepare("SELECT 1 FROM deleted_calls WHERE id = ? AND company_id = ?").bind(callId, user.company_id).first()) {
+      return { ok: true, status: "deleted" };
+    }
+    throw new HttpError(404, "Send the call details first.");
+  }
   if (call.recording_key && call.status !== "metadata") return { ok: true, status: call.status };
   const mime = (request.headers.get("content-type") || "audio/ogg").split(";")[0].trim().toLowerCase();
   if (!AUDIO_EXT[mime]) throw new HttpError(415, "Unsupported audio type.");
@@ -158,10 +198,27 @@ async function storeRecording(env: Env, user: User, callId: string, request: Req
   if (!length || length > MAX_RECORDING_BYTES) throw new HttpError(413, "Recording is empty or larger than 25 MB.");
   if (!request.body) throw new HttpError(400, "No audio received.");
   const key = `${user.company_id}/${user.id}/${callId}.${AUDIO_EXT[mime]}`;
+  // Reserve the KV key first so deletion can clean it up even if the upload races it.
+  const reserved = await env.DB.prepare(`UPDATE calls SET recording_key = ? WHERE id = ? AND status = 'metadata'
+    AND (recording_key IS NULL OR recording_key = ?)`)
+    .bind(key, callId, key).run();
+  if (!reserved.meta.changes) {
+    const current = await env.DB.prepare("SELECT status FROM calls WHERE id = ?").bind(callId).first<{ status: string }>();
+    if (current?.status === "metadata") throw new HttpError(409, "The recording was started with a different audio format.");
+    return { ok: true, status: current?.status ?? "deleted" };
+  }
   // Stream straight into KV (no buffering in the Worker).
   await putRecording(env, key, request.body, mime, length);
-  await env.DB.prepare("UPDATE calls SET recording_key = ?, recording_mime = ?, recording_bytes = ?, status = 'uploaded', updated_at = ? WHERE id = ?")
-    .bind(key, mime, length, Date.now(), callId).run();
+  const stored = await env.DB.prepare(`UPDATE calls SET recording_mime = ?, recording_bytes = ?, status = 'uploaded', updated_at = ?
+    WHERE id = ? AND status = 'metadata'`).bind(mime, length, Date.now(), callId).run();
+  if (!stored.meta.changes) {
+    const current = await env.DB.prepare("SELECT status FROM calls WHERE id = ?").bind(callId).first<{ status: string }>();
+    if (current) return { ok: true, status: current.status };
+    await env.DB.prepare("UPDATE deleted_calls SET recording_key = ?, cleanup_after = ? WHERE id = ? AND company_id = ?")
+      .bind(key, Date.now() + 300_000, callId, user.company_id).run();
+    await env.RECORDINGS.delete(key).catch(() => {});
+    return { ok: true, status: "deleted" };
+  }
   await enqueue(env, user.company_id, "process_call", callId);
   return { ok: true, status: "uploaded" };
 }

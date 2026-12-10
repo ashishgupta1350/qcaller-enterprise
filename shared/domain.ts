@@ -232,12 +232,41 @@ export interface Playbook {
   rubric: Record<Criterion, string>;                // what "good" means for this project
 }
 
+export const PURCHASE_INTEREST = {
+  evaluating: "Evaluating property",
+  buying: "Interested in buying",
+  declined: "Purchase declined",
+} as const;
+
+export const VISIT_INTEREST = {
+  requested: "Site visit requested",
+  planned: "Site visit planned",
+  agreed: "Site visit agreed",
+  cancelled: "Site visit cancelled",
+} as const;
+
+export interface InterestSignal<Bucket extends string> {
+  bucket: Bucket;
+  reason: string;
+}
+
+export interface CallInterest {
+  purchase?: InterestSignal<keyof typeof PURCHASE_INTEREST>;
+  visit?: InterestSignal<keyof typeof VISIT_INTEREST>;
+}
+
+export interface LeadInterest {
+  purchase?: NonNullable<CallInterest["purchase"]> & { call_at?: number; recorded_at?: number };
+  visit?: NonNullable<CallInterest["visit"]> & { call_at?: number; recorded_at?: number };
+}
+
 export interface CallAnalysis {
   summary: string;
   sales_call?: boolean;                             // false for colleagues, vendors, personal calls: not scored or learnt from
   needs: { budget?: string; configuration?: string; timeline?: string; purpose?: string; financing?: string };
   buyer_potential: number;                          // 1-10
   suggested_stage?: StageId;
+  interest?: CallInterest;
   next_call_at?: string;                            // ISO time suggested from the conversation
   next_step?: string;
   scores?: Partial<Record<Criterion, number>>;      // only when the project is out of learning mode
@@ -248,12 +277,20 @@ export interface CallAnalysis {
 
 export interface RepDayStats {
   calls: number;
+  incoming: number;
+  outgoing: number;
   connected: number;
   talk_sec: number;
   new_contacted: number;
   visits_booked: number;
   avg_score: number | null;
   criteria: Partial<Record<Criterion, number>>;
+}
+
+export function parseIstDay(day: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const time = Date.parse(`${day}T00:00:00+05:30`);
+  return Number.isFinite(time) && istDay(time) === day ? time : null;
 }
 
 /** The phone's key for a number: SHA-256 hex of the E.164 number (EnterpriseRules.numberKey in QCaller). */

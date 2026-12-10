@@ -1,9 +1,11 @@
-import { CRITERIA, STAGE_IDS, isStage, istDay, overallScore, stageLabel, type CallAnalysis, type Playbook, type RepDayStats, startOfIstDay } from "../../../shared/domain";
+import { CRITERIA, STAGE_IDS, isStage, istDay, overallScore, parseIstDay, stageLabel, type CallAnalysis, type Playbook, type RepDayStats } from "../../../shared/domain";
 import type { Env } from "../env";
-import { newId, parseJson } from "../http";
+import { HttpError, newId, parseJson } from "../http";
 import { deleteFile, GeminiError, generateJson, MODELS, transcribe, uploadAudio, type RawLine } from "./gemini";
 import { notify } from "../notify";
 import { getRecording, RECORDING_DAYS } from "../recordings";
+import { groundedStage, INTEREST_PROMPT, parseCallInterest, planAiFollowup } from "./interest";
+import { leadEnrichment } from "./lead-enrichment";
 
 interface CallRow {
   id: string; company_id: string; lead_id: string | null; user_id: string; project_id: string | null; phone: string;
@@ -13,7 +15,9 @@ interface CallRow {
 
 export interface Line { sec: number; speaker: string; text: string } // "Rep" | "Customer", or the voice label (S1, S2) when the rep is unclear
 
-interface AnalysisReply extends CallAnalysis {
+interface AnalysisReply extends Omit<CallAnalysis, "interest"> {
+  interest?: unknown;
+  agreed_followup?: unknown;
   rep_speaker?: string;
   sales_call?: boolean;
   learning_items?: { kind: "question" | "objection" | "fact" | "pitch"; text: string; answer?: string; quality?: string }[];
@@ -34,7 +38,7 @@ export async function processCall(env: Env, callId: string): Promise<void> {
   };
 
   // 1. Transcribe (audio streams from KV to Gemini's Files API).
-  await set({ status: "transcribing", error: null });
+  if (!(await set({ status: "transcribing", error: null })).meta.changes) return;
   const object = await getRecording(env, call.recording_key);
   if (!object) {
     await set({ status: "failed", error: `Recording file is missing (recordings are kept ${RECORDING_DAYS} days).` });
@@ -54,7 +58,7 @@ export async function processCall(env: Env, callId: string): Promise<void> {
   }
 
   // 2. Analyse with the lead, project and (if not learning) the active playbook.
-  await set({ status: "analysing" });
+  if (!(await set({ status: "analysing" })).meta.changes) return;
   const lead = call.lead_id
     ? await env.DB.prepare("SELECT name, stage, budget, configuration, purpose, notes FROM leads WHERE id = ?").bind(call.lead_id).first<Record<string, string | null>>()
     : null;
@@ -69,7 +73,7 @@ export async function processCall(env: Env, callId: string): Promise<void> {
   const timed = raw.some((l) => l.sec > 0);
   const transcriptText = raw.map((l) => `${timed ? `[${l.sec}s] ` : ""}${l.speaker || "?"}: ${l.text}`).join("\n");
   const prompt = [
-    `Current time (IST): ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 16).replace("T", " ")}`,
+    `Original call time (IST): ${new Date(call.started_at + 330 * 60_000).toISOString().slice(0, 16).replace("T", " ")}. Resolve "tomorrow" and weekdays relative to this date.`,
     `Call: ${call.direction === "out" ? "the rep called the customer" : "the customer called the rep"}, ${Math.round(call.duration_sec / 60)} min.`,
     project ? `Project: ${project.name}${project.city ? ", " + project.city : ""}.` : "Project: not set.",
     lead ? `Lead before this call: ${JSON.stringify(lead)}` : "",
@@ -79,10 +83,11 @@ export async function processCall(env: Env, callId: string): Promise<void> {
 - sales_call: true if this is a conversation with a property buyer or prospect, false for anything else (colleagues, vendors, personal, wrong number)
 - rep_speaker: the label of the sales rep (e.g. "S1"), or "" if unclear
 - summary: 2-4 sentences
-- needs: {budget, configuration, timeline, purpose, financing} with only what the customer said
+- needs: {budget, configuration, timeline, purpose, financing} with only what the customer said. Preserve numbers, currency and BHK count. A unit's quoted price is not the buyer's budget. Leave unknown fields out.
 - buyer_potential: 1-10 (fit, funds, timing, willingness for a next step)
 - suggested_stage: one of ${STAGE_IDS.join(", ")}
-- next_call_at: ISO 8601 IST time if a callback or visit time was agreed or implied, else omit
+${INTEREST_PROMPT}
+- agreed_followup: {kind: "callback" or "visit", at: ISO 8601 date and precise time with +05:30, customer_quote, rep_quote}. Omit unless both sides agreed to the same precise time. Use a verbatim transcript extract for each speaker.
 - next_step: one line
 ${learning
     ? `- learning_items: up to 15 items the company can learn from: {kind: "question"|"objection"|"fact"|"pitch", text, answer (what the rep replied), quality: "good"|"weak"|"wrong"}`
@@ -103,13 +108,17 @@ ${learning
   // Calls with colleagues, vendors or family are kept but never scored or learnt from.
   const salesCall = reply.sales_call !== false;
   const scoring = !learning && salesCall;
+  const interest = salesCall ? parseCallInterest(reply.interest, lines, call.started_at) : {};
+  const now = Date.now();
+  const followup = salesCall && interest.purchase?.bucket !== "declined" ? planAiFollowup(reply.agreed_followup, interest.visit, lines, call.started_at, now) : undefined;
   const analysis: CallAnalysis = {
     summary: String(reply.summary || ""),
     sales_call: salesCall,
     needs: reply.needs || {},
     buyer_potential: clamp(reply.buyer_potential, 1, 10) ?? 5,
-    suggested_stage: isStage(reply.suggested_stage) ? reply.suggested_stage : undefined,
-    next_call_at: reply.next_call_at,
+    suggested_stage: salesCall ? groundedStage(isStage(reply.suggested_stage) ? reply.suggested_stage : undefined, interest) : undefined,
+    interest,
+    next_call_at: followup ? new Date(followup.at).toISOString() : undefined,
     next_step: reply.next_step,
     ...(!scoring ? {} : {
       scores: Object.fromEntries(CRITERIA.map((c) => [c.id, clamp(reply.scores?.[c.id], 1, 10)]).filter(([, v]) => v != null)),
@@ -121,7 +130,6 @@ ${learning
   const score = scoring ? overallScore(analysis.scores || {}) : null;
 
   // 3. Save the call, feed learning mode, and update the lead.
-  const now = Date.now();
   const statements: D1PreparedStatement[] = [
     env.DB.prepare("UPDATE calls SET status = 'ready', transcript = ?, summary = ?, analysis = ?, score = ?, learning = ?, error = NULL, updated_at = ? WHERE id = ?")
       .bind(JSON.stringify(lines), analysis.summary, JSON.stringify(analysis), score, learning && salesCall ? 1 : 0, now, callId),
@@ -129,25 +137,16 @@ ${learning
   if (learning && salesCall && project && Array.isArray(reply.learning_items)) {
     for (const item of reply.learning_items.slice(0, 15)) {
       if (!item?.text || !["question", "objection", "fact", "pitch"].includes(item.kind)) continue;
-      statements.push(env.DB.prepare("INSERT INTO learning_items (id, company_id, project_id, call_id, kind, text, answer, quality, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(newId("li"), call.company_id, project.id, callId, item.kind, String(item.text).slice(0, 1000), item.answer ? String(item.answer).slice(0, 1500) : null, item.quality || null, now));
+      statements.push(env.DB.prepare(`INSERT INTO learning_items (id, company_id, project_id, call_id, kind, text, answer, quality, created_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`)
+        .bind(newId("li"), call.company_id, project.id, callId, item.kind, String(item.text).slice(0, 1000), item.answer ? String(item.answer).slice(0, 1500) : null, item.quality || null, now, callId));
     }
   }
   if (call.lead_id) {
-    const nextAt = analysis.next_call_at ? Date.parse(analysis.next_call_at.includes("+") || analysis.next_call_at.endsWith("Z") ? analysis.next_call_at : analysis.next_call_at + "+05:30") : NaN;
-    statements.push(env.DB.prepare(
-      `UPDATE leads SET buyer_potential = ?, budget = COALESCE(budget, ?), configuration = COALESCE(configuration, ?), purpose = COALESCE(purpose, ?),
-         next_call_at = CASE WHEN ? > ? AND (next_call_at IS NULL OR next_call_at < ?) THEN ? ELSE next_call_at END,
-         next_call_reason = CASE WHEN ? > ? AND (next_call_at IS NULL OR next_call_at < ?) THEN ? ELSE next_call_reason END,
-         updated_at = ? WHERE id = ?`,
-    ).bind(
-      analysis.buyer_potential, analysis.needs.budget || null, analysis.needs.configuration || null, analysis.needs.purpose || null,
-      nextAt || 0, now, now, nextAt || null,
-      nextAt || 0, now, now, analysis.next_step || "Follow-up agreed on the call",
-      now, call.lead_id,
-    ));
-    statements.push(env.DB.prepare("INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at) VALUES (?, ?, ?, NULL, 'call_analysed', ?, ?)")
-      .bind(newId("ev"), call.company_id, call.lead_id, JSON.stringify({ call_id: callId, summary: analysis.summary, score, suggested_stage: analysis.suggested_stage }), now));
+    if (salesCall) statements.push(...leadEnrichment(env, { ...call, lead_id: call.lead_id }, analysis, now, followup));
+    statements.push(env.DB.prepare(`INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
+      SELECT ?, ?, ?, NULL, 'call_analysed', ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`)
+      .bind(newId("ev"), call.company_id, call.lead_id, JSON.stringify({ call_id: callId, summary: analysis.summary, score, suggested_stage: analysis.suggested_stage }), now, callId));
   }
   await env.DB.batch(statements);
 
@@ -193,14 +192,29 @@ export async function buildPlaybook(env: Env, projectId: string): Promise<string
 
 // ---------- Daily report ----------
 
-export async function repDayStats(env: Env, userId: string, day: string): Promise<RepDayStats> {
-  const from = startOfIstDay(Date.parse(`${day}T12:00:00+05:30`));
+export function reportDayStart(day: string): number {
+  const start = parseIstDay(day);
+  if (start === null) throw new HttpError(400, "Choose a valid report date.");
+  return start;
+}
+
+export async function reportPeople(env: Env, companyId: string, from: number, visible = { sql: "1 = 1", args: [] as unknown[] }) {
+  const rows = await env.DB.prepare(
+    `SELECT u.id, u.name, u.role FROM users u
+     WHERE u.company_id = ? AND (${visible.sql}) AND (u.active = 1 OR EXISTS (
+       SELECT 1 FROM calls c WHERE c.company_id = u.company_id AND c.user_id = u.id AND c.started_at >= ? AND c.started_at < ?
+     )) ORDER BY u.name, u.id`,
+  ).bind(companyId, ...visible.args, from, from + 86_400_000).all<{ id: string; name: string; role: string }>();
+  return rows.results;
+}
+
+export async function repDayStats(env: Env, companyId: string, userId: string, from: number): Promise<RepDayStats> {
   const to = from + 86_400_000;
-  const calls = await env.DB.prepare("SELECT duration_sec, answered, analysis, score FROM calls WHERE user_id = ? AND started_at >= ? AND started_at < ?")
-    .bind(userId, from, to).all<{ duration_sec: number; answered: number; analysis: string | null; score: number | null }>();
+  const calls = await env.DB.prepare("SELECT direction, duration_sec, answered, analysis, score FROM calls WHERE company_id = ? AND user_id = ? AND started_at >= ? AND started_at < ?")
+    .bind(companyId, userId, from, to).all<{ direction: "in" | "out"; duration_sec: number; answered: number; analysis: string | null; score: number | null }>();
   const events = await env.DB.prepare(
-    "SELECT kind, data FROM lead_events WHERE user_id = ? AND created_at >= ? AND created_at < ? AND kind IN ('stage', 'call')",
-  ).bind(userId, from, to).all<{ kind: string; data: string }>();
+    "SELECT kind, data FROM lead_events WHERE company_id = ? AND user_id = ? AND created_at >= ? AND created_at < ? AND kind IN ('stage', 'call')",
+  ).bind(companyId, userId, from, to).all<{ kind: string; data: string }>();
   const scored = calls.results.filter((c) => c.score != null);
   const criteria: RepDayStats["criteria"] = {};
   for (const c of CRITERIA) {
@@ -209,33 +223,39 @@ export async function repDayStats(env: Env, userId: string, day: string): Promis
   }
   return {
     calls: calls.results.length,
+    incoming: calls.results.filter((c) => c.direction === "in").length,
+    outgoing: calls.results.filter((c) => c.direction === "out").length,
     connected: calls.results.filter((c) => c.answered).length,
-    talk_sec: calls.results.reduce((a, c) => a + (c.duration_sec || 0), 0),
+    talk_sec: calls.results.reduce((a, c) => a + (c.answered ? c.duration_sec : 0), 0),
     new_contacted: events.results.filter((e) => e.kind === "call" && parseJson<{ first?: boolean }>(e.data, {}).first).length,
-    visits_booked: events.results.filter((e) => e.kind === "stage" && parseJson<{ to?: string }>(e.data, {}).to === "visit_booked").length,
+    visits_booked: events.results.filter((e) => {
+      if (e.kind !== "stage") return false;
+      const stage = parseJson<{ from?: string; to?: string }>(e.data, {});
+      return stage.to === "visit_booked" && stage.from !== stage.to;
+    }).length,
     avg_score: scored.length ? Math.round(scored.reduce((a, c) => a + (c.score || 0), 0) / scored.length) : null,
     criteria,
   };
 }
 
 export async function buildDailyReports(env: Env, companyId: string, day = istDay(Date.now())): Promise<number> {
-  const reps = await env.DB.prepare("SELECT id, name FROM users WHERE company_id = ? AND role = 'rep' AND active = 1").bind(companyId).all<{ id: string; name: string }>();
+  const from = reportDayStart(day);
+  const people = await reportPeople(env, companyId, from);
   const settings = await env.DB.prepare("SELECT stage_labels, report_email FROM settings WHERE company_id = ?").bind(companyId).first<{ stage_labels: string; report_email: string | null }>();
   const labels = parseJson<Record<string, string>>(settings?.stage_labels, {});
   const lines: string[] = [];
   let made = 0;
-  for (const rep of reps.results) {
-    const stats = await repDayStats(env, rep.id, day);
-    const from = startOfIstDay(Date.parse(`${day}T12:00:00+05:30`));
+  for (const person of people) {
+    const stats = await repDayStats(env, companyId, person.id, from);
     const calls = await env.DB.prepare(
       `SELECT c.summary, c.score, c.analysis, c.duration_sec, l.name AS lead_name, l.stage FROM calls c LEFT JOIN leads l ON l.id = c.lead_id
-       WHERE c.user_id = ? AND c.started_at >= ? AND c.started_at < ? AND c.status = 'ready' ORDER BY c.started_at LIMIT 60`,
-    ).bind(rep.id, from, from + 86_400_000).all<{ summary: string | null; score: number | null; analysis: string | null; duration_sec: number; lead_name: string | null; stage: string | null }>();
+       WHERE c.company_id = ? AND c.user_id = ? AND c.started_at >= ? AND c.started_at < ? AND c.status = 'ready' ORDER BY c.started_at LIMIT 60`,
+    ).bind(companyId, person.id, from, from + 86_400_000).all<{ summary: string | null; score: number | null; analysis: string | null; duration_sec: number; lead_name: string | null; stage: string | null }>();
     let ai: { headline: string; good: string[]; bad: string[]; improve: string[] } | null = null;
     if (calls.results.length) {
       try {
         ai = await generateJson(env, MODELS.analysis, SYSTEM, [
-          `Write the owner's end-of-day review of sales rep ${rep.name} for ${day}.`,
+          `Write the end-of-day sales call review for ${person.name} on ${day}.`,
           `Numbers: ${JSON.stringify(stats)}`,
           `Calls:\n${calls.results.map((c) => {
             const a = parseJson<CallAnalysis>(c.analysis, {} as CallAnalysis);
@@ -244,15 +264,15 @@ export async function buildDailyReports(env: Env, companyId: string, day = istDa
           `Return JSON {headline: one sentence, good: [2-4 points], bad: [1-4 points], improve: [2-3 specific coaching points]}. Name the leads you refer to.`,
         ].join("\n\n"));
       } catch (error) {
-        console.warn("daily report AI failed", rep.id, (error as Error).message);
+        console.warn("daily report AI failed", person.id, (error as Error).message);
       }
     }
     await env.DB.prepare(
       `INSERT INTO daily_reports (id, company_id, user_id, day, stats, ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, day) DO UPDATE SET stats = excluded.stats, ai = excluded.ai, created_at = excluded.created_at`,
-    ).bind(newId("rp"), companyId, rep.id, day, JSON.stringify(stats), ai ? JSON.stringify(ai) : null, Date.now()).run();
+    ).bind(newId("rp"), companyId, person.id, day, JSON.stringify(stats), ai ? JSON.stringify(ai) : null, Date.now()).run();
     made++;
-    lines.push(`${rep.name}: ${stats.calls} calls, ${stats.connected} connected, ${Math.round(stats.talk_sec / 60)} min talk, ${stats.visits_booked} visits booked, avg score ${stats.avg_score ?? "-"}.${ai ? " " + ai.headline : ""}`);
+    lines.push(`${person.name}: ${stats.calls} calls, ${stats.connected} connected, ${Math.round(stats.talk_sec / 60)} min talk, ${stats.visits_booked} visits booked, avg score ${stats.avg_score ?? "-"}.${ai ? " " + ai.headline : ""}`);
   }
   if (made) {
     const owners = await env.DB.prepare("SELECT id, email FROM users WHERE company_id = ? AND role = 'owner' AND active = 1").bind(companyId).all<{ id: string; email: string | null }>();

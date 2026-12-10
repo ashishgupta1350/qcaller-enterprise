@@ -28,6 +28,7 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const [lead, setLead] = useState<string | null>(null);
   const [call, setCall] = useState<string | null>(null);
+  const [callsRevision, setCallsRevision] = useState(0);
   const [more, setMore] = useState(false);
   const hash = useHash();
 
@@ -57,9 +58,10 @@ export function App() {
       go: (h) => { location.hash = h; },
       openLead: (id) => { setCall(null); setLead(id); },
       openCall: (id) => setCall(id),
+      callsRevision,
       reloadMe: loadMe,
     };
-  }, [me, toast, loadMe]);
+  }, [me, toast, loadMe, callsRevision]);
 
   if (me === undefined) return <div className="backdrop"><i className="b1" /><i className="b2" /><i className="b3" /><i className="b4" /></div>;
   if (!me || !ctx) return <><Backdrop /><Login onSignedIn={loadMe} /></>;
@@ -134,7 +136,10 @@ export function App() {
         </>
       )}
       {lead && <LeadDrawer id={lead} onClose={() => setLead(null)} />}
-      {call && <CallDrawer id={call} onClose={() => setCall(null)} />}
+      {call && <CallDrawer key={call} id={call} onClose={() => setCall(null)} onDeleted={() => {
+        setCall((current) => current === call ? null : current);
+        setCallsRevision((revision) => revision + 1);
+      }} />}
       {toastMsg && <div className={`toast-fixed${toastMsg.bad ? " bad" : ""}`} role="status">{toastMsg.text}</div>}
     </AppCtx.Provider>
   );

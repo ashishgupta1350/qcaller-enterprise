@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type SettingsView } from "../api";
+import { InstallAppButton } from "../InstallApp";
 import { Field, Switch, useAction, useApp } from "../ui";
 
 const POLICIES: { id: SettingsView["upload_policy"]; title: string; text: string }[] = [
@@ -21,7 +22,7 @@ export function Settings() {
 
   return (
     <>
-      <div className="page-head"><div><h1 className="large-title">Settings</h1><p className="subtitle">{me.company.name}</p></div></div>
+      <div className="page-head"><div><h1 className="large-title">Settings</h1><p className="subtitle">{me.company.name}</p></div><InstallAppButton /></div>
       <div className="split">
         <div className="stack">
           <div className="card glass">

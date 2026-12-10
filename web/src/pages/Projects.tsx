@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpen, Building2, ChevronLeft, ChevronRight, FileUp, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { Playbook } from "../../../shared/domain";
 import { api, fmtDate, type Knowledge, type Project } from "../api";
@@ -59,6 +59,7 @@ export function ProjectPage({ id }: { id: string }) {
   const [addSource, setAddSource] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [view, setView] = useState<string | null>(null);
+  const sourceUpload = useRef<HTMLInputElement>(null);
   const { busy, run } = useAction();
 
   const building = data?.building && ["queued", "running"].includes(data.building.status);
@@ -85,7 +86,7 @@ export function ProjectPage({ id }: { id: string }) {
   return (
     <>
       <button className="back" onClick={() => go("/projects")} style={{ marginBottom: 8 }}><span className="round btn-glass"><ChevronLeft size={20} /></span> Projects</button>
-      <div className="page-head">
+      <div className="page-head project-heading">
         <div>
           <div className="eyebrow">{project.city || "Project"}</div>
           <h1 className="large-title">{project.name}</h1>
@@ -96,9 +97,18 @@ export function ProjectPage({ id }: { id: string }) {
         </div>
       </div>
 
-      <div className="split">
+      <nav className="project-jump" aria-label="Project sections">
+        {([["project-learning", "Learning"], ["project-playbook", "Playbook"], ["project-sources", "Sources"]] as const)
+          .map(([section, label]) => <button key={section} type="button" className="btn btn-glass sm"
+            onClick={() => {
+              const target = document.getElementById(section);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: "start" });
+            }}>{label}</button>)}
+      </nav>
+      <div className="split project-layout">
         <div className="stack">
-          <div className={`card glass ${project.learning ? "tint-lilac" : "tint-green"}`}>
+          <div id="project-learning" tabIndex={-1} className={`card glass ${project.learning ? "tint-lilac" : "tint-green"}`}>
             <h3><Sparkles size={18} /> {project.learning ? "The AI is learning this project" : "Learning is stopped"}</h3>
             {project.learning ? (
               <p className="small">Every call for {project.name} adds to the knowledge below. When the playbook looks right, press <b>Stop learning</b>: calls are then scored against it.</p>
@@ -121,7 +131,7 @@ export function ProjectPage({ id }: { id: string }) {
             {data.building?.status === "failed" && <div className="note tone-bad small" style={{ marginTop: 10 }}>Last build failed: {data.building.error}</div>}
           </div>
 
-          <h2 className="section-title">Playbook {shown && <span className="n">v{shown.version}</span>}
+          <h2 id="project-playbook" tabIndex={-1} className="section-title project-playbook-heading">Playbook {shown && <span className="n">v{shown.version}</span>}
             {playbooks.length > 1 && (
               <select className="input sm" style={{ marginLeft: "auto" }} value={shown?.id} onChange={(e) => setView(e.target.value)} aria-label="Version">
                 {playbooks.map((p) => <option key={p.id} value={p.id}>v{p.version} · {p.status}</option>)}
@@ -129,29 +139,32 @@ export function ProjectPage({ id }: { id: string }) {
             )}
           </h2>
           {!shown ? (
-            <div className="card glass"><Empty title="No playbook yet">Add sources on the right, then build a draft. The AI writes facts, pricing, pitch, FAQs and objection answers.</Empty></div>
+            <div className="card glass"><Empty title="No playbook yet">Add knowledge sources and build a draft with project facts, pricing, and answers to common questions.</Empty></div>
           ) : (
             <PlaybookView key={shown.id} pb={shown} canEdit={isLeader && shown.status === "draft"} canActivate={isOwner && shown.status === "draft"} onChanged={reload} learning={!!project.learning} />
           )}
         </div>
 
         <div className="stack">
-          <div className="card glass">
+          <div id="project-sources" tabIndex={-1} className="card glass">
             <h3><BookOpen size={18} /> Knowledge sources <span className="muted">{sources.length}</span></h3>
             <p className="small muted" style={{ marginBottom: 10 }}>Research, brochures and price sheets. The AI only treats these and real calls as facts.</p>
             {sources.length === 0 ? <p className="small muted">Nothing yet.</p> : (
               <div className="list" style={{ padding: 0 }}>
                 {sources.map((s) => (
                   <div key={s.id}>
-                    <div className="item" style={{ cursor: "pointer" }} onClick={() => setOpen(open === s.id ? null : s.id)}>
-                      <div className={`item-ic ${s.kind === "research" ? "ai" : s.kind === "document" ? "blue" : "plain"}`}><BookOpen size={16} /></div>
-                      <div className="item-text"><span className="item-title">{s.title}</span><span className="item-sub">{s.kind} · {fmtDate(s.created_at)} · {Math.round(s.body.length / 1000)}k chars</span></div>
-                      {isLeader && <button className="round" style={{ width: 36, height: 36, background: "none" }} aria-label="Delete source" onClick={async (e) => {
-                        e.stopPropagation();
+                    <div className="item project-source-row">
+                      <button type="button" className="project-source-toggle" aria-expanded={open === s.id} aria-controls={`source-${s.id}`}
+                        onClick={() => setOpen(open === s.id ? null : s.id)}>
+                        <span className={`item-ic ${s.kind === "research" ? "ai" : s.kind === "document" ? "blue" : "plain"}`}><BookOpen size={16} aria-hidden /></span>
+                        <span className="item-text"><span className="item-title">{s.title}</span><span className="item-sub">{s.kind} · {fmtDate(s.created_at)} · {Math.round(s.body.length / 1000)}k chars</span></span>
+                        <ChevronRight className="item-chev" size={16} aria-hidden />
+                      </button>
+                      {isLeader && <button className="round project-source-delete" type="button" aria-label="Delete source" onClick={async () => {
                         if (confirm(`Delete "${s.title}"?`) && await run(() => api(`/api/projects/${id}/sources/${s.id}`, { method: "DELETE" }), "Source deleted")) reload();
                       }}><Trash2 size={16} /></button>}
                     </div>
-                    {open === s.id && <pre className="small" style={{ whiteSpace: "pre-wrap", maxHeight: 360, overflowY: "auto", background: "rgba(255,255,255,.6)", padding: 12, borderRadius: 14, fontFamily: "inherit" }}>{s.body}</pre>}
+                    <pre id={`source-${s.id}`} hidden={open !== s.id} className="small project-source-body">{s.body}</pre>
                   </div>
                 ))}
               </div>
@@ -159,9 +172,14 @@ export function ProjectPage({ id }: { id: string }) {
             {isLeader && (
               <div className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
                 <button className="btn btn-glass sm" onClick={() => setAddSource(true)}><Plus /> Add text</button>
-                <label className="btn btn-glass sm" style={{ cursor: "pointer" }}><FileUp /> {busy ? "Reading…" : "Upload PDF / image"}
-                  <input type="file" hidden accept="application/pdf,image/*,text/plain,.md" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-                </label>
+                <button type="button" className="btn btn-glass sm" disabled={busy} onClick={() => sourceUpload.current?.click()}>
+                  <FileUp /> {busy ? "Reading…" : "Upload PDF / image"}
+                </button>
+                <input ref={sourceUpload} type="file" hidden accept="application/pdf,image/*,text/plain,.md" onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  if (file) void upload(file);
+                  e.currentTarget.value = "";
+                }} />
               </div>
             )}
           </div>
@@ -171,7 +189,7 @@ export function ProjectPage({ id }: { id: string }) {
             {learning.recent.length === 0 ? <p className="small muted">Questions, objections and pitches from learning-mode calls appear here.</p> : (
               <ul className="timeline">
                 {learning.recent.slice(0, 30).map((i) => (
-                  <li key={i.id}>
+                  <li key={i.id} className="project-learning-item">
                     <span className={`chip ${i.kind === "objection" ? "tone-wait" : i.kind === "question" ? "tone-info" : "tone-ai"}`} style={{ height: "fit-content" }}>{i.kind}</span>
                     <span className="grow small">{i.text}{i.answer && <div className="muted">Rep: {i.answer}</div>}</span>
                     {i.quality && <span className={`chip ${i.quality === "good" ? "tone-ok" : i.quality === "wrong" ? "tone-bad" : "tone-neutral"}`} style={{ height: "fit-content" }}>{i.quality}</span>}
@@ -217,7 +235,7 @@ function PlaybookView({ pb, canEdit, canActivate, onChanged, learning }: {
   return (
     <div className="stack">
       <div className="card glass">
-        <div className="row" style={{ marginBottom: 8 }}>
+        <div className="row project-playbook-actions">
           <span className={`chip ${pb.status === "active" ? "tone-ok" : pb.status === "draft" ? "tone-ai" : "tone-neutral"}`}>{pb.status === "draft" ? "Draft" : pb.status === "active" ? "Active" : "Retired"}</span>
           <span className="small muted">Made {fmtDate(pb.created_at)}</span>
           <span className="grow" />
@@ -227,7 +245,7 @@ function PlaybookView({ pb, canEdit, canActivate, onChanged, learning }: {
         {editing !== null ? (
           <div className="stack">
             <p className="small muted">Edit the playbook as JSON. Keep the keys; change the text.</p>
-            <textarea className="input" style={{ minHeight: 420, fontFamily: "ui-monospace, Consolas, monospace", fontSize: 13 }} value={editing} onChange={(e) => setEditing(e.target.value)} />
+            <textarea className="input project-playbook-editor" aria-label="Playbook JSON" value={editing} onChange={(e) => setEditing(e.target.value)} />
             <div className="row" style={{ justifyContent: "flex-end" }}>
               <button className="btn btn-glass sm" onClick={() => setEditing(null)}>Cancel</button>
               <button className="btn btn-primary sm" disabled={busy} onClick={async () => {

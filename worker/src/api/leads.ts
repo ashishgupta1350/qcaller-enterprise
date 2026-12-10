@@ -1,9 +1,10 @@
-import { isStage, maskPhone, normalizePhone, priorityScore, todayReason, type CallAnalysis, type ImportRow } from "../../../shared/domain";
+import { isStage, maskPhone, normalizePhone, parseIstDay, priorityScore, PURCHASE_INTEREST, todayReason, VISIT_INTEREST, type CallAnalysis, type ImportRow, type LeadInterest } from "../../../shared/domain";
 import type { Env, User } from "../env";
-import { HttpError, newId, parseJson, str } from "../http";
+import { HttpError, newId, parseJson, sha256, str } from "../http";
 import { isLeader, scope } from "../auth";
 import { notify } from "../notify";
 import { getRecordingBytes, RECORDING_DAYS } from "../recordings";
+import { groundedStage } from "../ai/interest";
 
 export interface LeadRow {
   id: string; company_id: string; project_id: string | null; name: string; phone: string; email: string | null; source: string;
@@ -11,27 +12,67 @@ export interface LeadRow {
   purpose: string | null; notes: string | null; next_call_at: number | null; next_call_reason: string | null; attempts: number;
   last_call_at: number | null; buyer_potential: number | null; created_at: number; updated_at: number;
   project_name?: string | null; rep_name?: string | null;
+  purchase_interest?: string | null; visit_interest?: string | null;
 }
 
 /** Reps never receive the real number, only a masked one. */
 export function leadView(row: LeadRow, viewer: User) {
-  const { phone, company_id: _company, ...rest } = row;
-  return { ...rest, phone: isLeader(viewer) ? phone : null, phone_masked: maskPhone(phone) };
+  const { phone, company_id: _company, purchase_interest, visit_interest, ...rest } = row;
+  const interest: LeadInterest = {
+    purchase: parseJson(purchase_interest ?? null, undefined),
+    visit: parseJson(visit_interest ?? null, undefined),
+  };
+  return { ...rest, phone: isLeader(viewer) ? phone : null, phone_masked: maskPhone(phone), interest };
 }
 
 const LEAD_SELECT = `SELECT l.*, p.name AS project_name, u.name AS rep_name FROM leads l
   LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.assigned_to`;
 
+function latestAiInterest(axis: "purchase" | "visit") {
+  return `(SELECT json_set(json_extract(c.analysis, '$.interest.${axis}'), '$.call_at', c.started_at)
+    FROM calls c
+    WHERE c.lead_id = l.id AND c.company_id = l.company_id AND c.project_id IS l.project_id AND c.status = 'ready'
+      AND CASE WHEN json_valid(c.analysis) THEN json_type(c.analysis, '$.interest.${axis}.bucket') = 'text' ELSE 0 END
+    ORDER BY c.started_at DESC, c.created_at DESC, c.id DESC LIMIT 1)`;
+}
+
+function latestInterest(axis: "purchase" | "visit") {
+  const ai = latestAiInterest(axis);
+  const stages = axis === "purchase" ? "'interested', 'negotiation', 'booked', 'lost'" : "'visit_booked', 'visit_done', 'lost'";
+  const recordedStage = "json_extract(e.data, '$.to')";
+  const bucket = axis === "purchase"
+    ? `CASE ${recordedStage} WHEN 'interested' THEN 'evaluating' WHEN 'lost' THEN 'declined' ELSE 'buying' END`
+    : `CASE ${recordedStage} WHEN 'visit_booked' THEN 'agreed' END`;
+  const reason = axis === "purchase"
+    ? `CASE ${recordedStage} WHEN 'interested' THEN 'Rep recorded buyer interest.' WHEN 'lost' THEN 'Rep marked the lead lost.' ELSE 'Rep recorded a purchase step.' END`
+    : "'Rep recorded a site visit booking.'";
+  const manual = `(SELECT json_object('bucket', ${bucket}, 'reason', ${reason}, 'recorded_at', e.created_at)
+    FROM lead_events e
+    WHERE e.company_id = l.company_id AND e.lead_id = l.id AND e.user_id IS NOT NULL AND e.kind = 'stage'
+      AND CASE WHEN json_valid(e.data) THEN ${recordedStage} IN (${stages})
+        AND COALESCE(json_extract(e.data, '$.auto'), 0) = 0
+        AND (json_type(e.data, '$.project_id') IS NULL OR json_extract(e.data, '$.project_id') IS l.project_id) ELSE 0 END
+    ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1)`;
+  const effective = `COALESCE(${manual}, ${ai})`;
+  return axis === "purchase" ? effective
+    : `(CASE WHEN json_type(${effective}, '$.bucket') = 'null' THEN NULL ELSE ${effective} END)`;
+}
+
+const LEAD_INTEREST_SELECT = `SELECT l.*, p.name AS project_name, u.name AS rep_name,
+  ${latestInterest("purchase")} AS purchase_interest, ${latestInterest("visit")} AS visit_interest
+  FROM leads l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.assigned_to`;
+
 export async function getLead(env: Env, user: User, id: string): Promise<LeadRow> {
   const s = scope(user, "l.assigned_to");
-  const row = await env.DB.prepare(`${LEAD_SELECT} WHERE l.id = ? AND l.company_id = ? AND ${s.sql}`).bind(id, user.company_id, ...s.args).first<LeadRow>();
+  const row = await env.DB.prepare(`${LEAD_INTEREST_SELECT} WHERE l.id = ? AND l.company_id = ? AND ${s.sql}`).bind(id, user.company_id, ...s.args).first<LeadRow>();
   if (!row) throw new HttpError(404, "Lead not found.");
   return row;
 }
 
-export async function addEvent(env: Env, lead: { id: string; company_id: string }, userId: string | null, kind: string, data: unknown = {}) {
-  await env.DB.prepare("INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(newId("ev"), lead.company_id, lead.id, userId, kind, JSON.stringify(data), Date.now()).run();
+export async function addEvent(env: Env, lead: { id: string; company_id: string }, userId: string | null, kind: string, data: unknown = {}, callId: string | null = null) {
+  await env.DB.prepare(`INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
+    SELECT ?, ?, ?, ?, ?, ?, ? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ?)`)
+    .bind(newId("ev"), lead.company_id, lead.id, userId, kind, JSON.stringify(data), Date.now(), callId, callId, lead.company_id).run();
 }
 
 async function checkRep(env: Env, companyId: string, repId: string | null): Promise<string | null> {
@@ -77,7 +118,9 @@ async function announceAssignment(env: Env, companyId: string, repId: string, le
     { lead_id: leadIds.length === 1 ? leadIds[0] : null });
 }
 
-export async function listLeads(env: Env, user: User, url: URL) {
+const LEAD_PAGE_SIZE = 200;
+
+async function queryLeads(env: Env, user: User, url: URL, after?: string) {
   const s = scope(user, "l.assigned_to");
   const where = ["l.company_id = ?", s.sql];
   const args: unknown[] = [user.company_id, ...s.args];
@@ -89,6 +132,13 @@ export async function listLeads(env: Env, user: User, url: URL) {
   filter("project", "l.project_id");
   filter("rep", "l.assigned_to");
   filter("source", "l.source");
+  const interest = url.searchParams.get("interest");
+  if (interest) {
+    const axis = Object.hasOwn(PURCHASE_INTEREST, interest) ? "purchase" : Object.hasOwn(VISIT_INTEREST, interest) ? "visit" : null;
+    if (!axis) throw new HttpError(400, "Unknown buyer interest category.");
+    where.push(`json_extract(${latestInterest(axis)}, '$.bucket') = ?`);
+    args.push(interest);
+  }
   if (url.searchParams.get("unassigned")) where.push("l.assigned_to IS NULL");
   const q = url.searchParams.get("q")?.trim();
   if (q) {
@@ -97,22 +147,48 @@ export async function listLeads(env: Env, user: User, url: URL) {
     args.push(`%${q}%`);
     if (digits.length >= 4 && isLeader(user)) args.push(`%${digits}%`);
   }
-  const rows = await env.DB.prepare(`${LEAD_SELECT} WHERE ${where.join(" AND ")} ORDER BY l.updated_at DESC LIMIT 1000`).bind(...args).all<LeadRow>();
-  return rows.results.map((r) => leadView(r, user));
+  if (after !== undefined) {
+    where.push("l.id > ?");
+    args.push(after);
+  }
+  const order = after === undefined ? "l.updated_at DESC" : "l.id";
+  const limit = after === undefined ? 1000 : LEAD_PAGE_SIZE + 1;
+  const rows = await env.DB.prepare(
+    `${LEAD_INTEREST_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ?`,
+  ).bind(...args, limit).all<LeadRow>();
+  return rows.results;
 }
 
-export async function updateLead(env: Env, user: User, id: string, input: Record<string, unknown>) {
+export async function listLeads(env: Env, user: User, url: URL) {
+  return (await queryLeads(env, user, url)).map((row) => leadView(row, user));
+}
+
+export async function listLeadPage(env: Env, user: User, url: URL) {
+  const rows = await queryLeads(env, user, url, url.searchParams.get("after") ?? "");
+  const page = rows.slice(0, LEAD_PAGE_SIZE);
+  return {
+    items: page.map((row) => leadView(row, user)),
+    next_cursor: rows.length > LEAD_PAGE_SIZE ? page[page.length - 1]!.id : null,
+  };
+}
+
+export async function updateLead(env: Env, user: User, id: string, input: Record<string, unknown>, callId?: string) {
   const lead = await getLead(env, user, id);
   const sets: string[] = [];
   const args: unknown[] = [];
   const events: [string, unknown][] = [];
+  const closed = input.stage === "booked" || input.stage === "lost";
   if (input.stage !== undefined) {
     if (!isStage(input.stage)) throw new HttpError(400, "Unknown stage.");
     if (input.stage === "lost" && !str(input.lost_reason)) throw new HttpError(400, "Say why the lead was lost.");
     sets.push("stage = ?", "lost_reason = ?");
     args.push(input.stage, input.stage === "lost" ? str(input.lost_reason, 300) : null);
-    if (input.stage !== lead.stage) events.push(["stage", { from: lead.stage, to: input.stage, reason: str(input.lost_reason, 300) }]);
-    if (input.stage === "booked" || input.stage === "lost") sets.push("next_call_at = NULL");
+    if (input.stage !== lead.stage || input.stage_confirmed === true) {
+      events.push(["stage", { from: lead.stage, to: input.stage, reason: str(input.lost_reason, 300),
+        call_id: callId,
+        project_id: input.project_id !== undefined ? str(input.project_id) : lead.project_id }]);
+    }
+    if (closed) sets.push("next_call_at = NULL", "next_call_reason = NULL");
   }
   if (input.assigned_to !== undefined) {
     if (!isLeader(user)) throw new HttpError(403, "Only the owner can reassign leads.");
@@ -122,12 +198,20 @@ export async function updateLead(env: Env, user: User, id: string, input: Record
     if (rep !== lead.assigned_to) events.push(["assigned", { to: rep }]);
   }
   if (input.project_id !== undefined) { sets.push("project_id = ?"); args.push(await checkProject(env, user.company_id, str(input.project_id))); }
-  if (input.next_call_at !== undefined) {
+  if (input.next_call_at !== undefined && !closed) {
     const at = input.next_call_at == null ? null : Number(input.next_call_at);
     if (at != null && !Number.isFinite(at)) throw new HttpError(400, "Bad follow-up time.");
-    sets.push("next_call_at = ?", "next_call_reason = ?");
-    args.push(at, at == null ? null : str(input.next_call_reason, 200) || "Follow-up");
-    events.push(["followup", { at, reason: str(input.next_call_reason, 200) }]);
+    const reason = at == null ? null : input.next_call_reason === undefined
+      ? lead.next_call_reason : str(input.next_call_reason, 200);
+    sets.push("next_call_at = ?");
+    args.push(at);
+    if (at != null && input.next_call_reason === undefined) {
+      sets.push("next_call_reason = COALESCE(next_call_reason, 'Follow-up')");
+    } else {
+      sets.push("next_call_reason = ?");
+      args.push(at == null ? null : reason || "Follow-up");
+    }
+    events.push(["followup", { at, reason, call_id: callId }]);
   }
   for (const field of ["name", "email", "budget", "configuration", "purpose", "notes"] as const) {
     if (input[field] !== undefined) {
@@ -144,8 +228,29 @@ export async function updateLead(env: Env, user: User, id: string, input: Record
     args.push(phone);
   }
   if (!sets.length) return leadView(lead, user);
-  await env.DB.prepare(`UPDATE leads SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).bind(...args, Date.now(), id).run();
-  for (const [kind, data] of events) await addEvent(env, lead, user.id, kind, data);
+  const now = Date.now();
+  // A lost response can cause a phone to retry after another rep has made a correction.
+  const receipt = callId ? `ev_rep_${await sha256(JSON.stringify([lead.company_id, callId, input]))}` : null;
+  const guard = `? IS NULL OR (
+    EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ? AND lead_id = ?)
+    AND NOT EXISTS (SELECT 1 FROM lead_events WHERE id = ?)
+  )`;
+  const guardArgs = [callId ?? null, callId ?? null, lead.company_id, id, receipt];
+  const changes = [
+    env.DB.prepare(`UPDATE leads SET ${sets.join(", ")}, updated_at = ? WHERE id = ? AND company_id = ? AND (${guard})`)
+      .bind(...args, now, id, lead.company_id, ...guardArgs),
+    ...events.map(([kind, data]) => env.DB.prepare(
+      `INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard}`,
+    ).bind(newId("ev"), lead.company_id, lead.id, user.id, kind, JSON.stringify(data), now, ...guardArgs)),
+  ];
+  if (receipt) {
+    changes.push(env.DB.prepare(
+      `INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
+       SELECT ?, ?, ?, ?, 'rep_details', ?, ? WHERE ${guard}`,
+    ).bind(receipt, lead.company_id, lead.id, user.id, JSON.stringify({ call_id: callId }), now, ...guardArgs));
+  }
+  await env.DB.batch(changes);
   const newRep = events.find(([k]) => k === "assigned")?.[1] as { to: string | null } | undefined;
   if (newRep?.to && newRep.to !== user.id) await announceAssignment(env, user.company_id, newRep.to, [id]);
   return leadView(await getLead(env, user, id), user);
@@ -232,13 +337,14 @@ const CALL_SELECT = `SELECT c.*, l.name AS lead_name, u.name AS rep_name, p.name
 /** Hides scores from reps when the owner turned that off; masks numbers for reps. */
 export function callView(row: CallRow, viewer: User, repsSeeScores: boolean, full = false) {
   const analysis = parseJson<CallAnalysis | null>(row.analysis, null);
+  if (analysis) analysis.suggested_stage = groundedStage(analysis.suggested_stage, analysis.interest);
   const hideScores = !isLeader(viewer) && !repsSeeScores;
   const { company_id: _c, recording_key, phone, transcript, analysis: _a, ...rest } = row;
   return {
     ...rest,
     phone: isLeader(viewer) ? phone : null,
     phone_masked: maskPhone(phone),
-    has_recording: !!recording_key,
+    has_recording: !!recording_key && row.status !== "metadata",
     score: hideScores ? null : row.score,
     analysis: analysis && hideScores ? { ...analysis, scores: undefined, evidence: undefined, tips: undefined, wrong_facts: undefined } : analysis,
     ...(full ? { transcript: parseJson(transcript, []) } : {}),
@@ -255,6 +361,13 @@ export async function listCalls(env: Env, user: User, url: URL, repsSeeScores: b
   }
   const from = Number(url.searchParams.get("from"));
   if (from) { where.push("c.started_at >= ?"); args.push(from); }
+  const day = url.searchParams.get("day");
+  if (day) {
+    const start = parseIstDay(day);
+    if (start === null) throw new HttpError(400, "Choose a valid call date.");
+    where.push("c.started_at >= ? AND c.started_at < ?");
+    args.push(start, start + 86_400_000);
+  }
   const rows = await env.DB.prepare(`${CALL_SELECT} WHERE ${where.join(" AND ")} ORDER BY c.started_at DESC LIMIT 500`).bind(...args).all<CallRow>();
   return rows.results.map((r) => callView(r, user, repsSeeScores));
 }

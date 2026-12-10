@@ -21,7 +21,7 @@ export function Team() {
         <div className="actions"><button className="btn btn-primary sm" onClick={() => setAdding(true)}><Plus /> Add person</button></div>
       </div>
       {!data ? <Loading error={error} /> : (
-        <div className="table-wrap glass">
+        <div className="table-wrap glass team-table">
           <table className="t">
             <thead><tr><th>Name</th><th>Role</th><th className="hide-sm">Open leads</th><th>Phone</th><th /></tr></thead>
             <tbody>

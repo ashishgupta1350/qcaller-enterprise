@@ -10,10 +10,10 @@ const STAGE_COLORS: Record<string, string> = {
 };
 
 export function Dashboard() {
-  const { me, isLeader, stageLabel, go, openLead } = useApp();
+  const { me, isLeader, stageLabel, go, openLead, callsRevision } = useApp();
   const [day, setDay] = useState(todayIst());
-  const { data, error, reload } = useLoad<Dash>(`/api/dashboard?day=${day}`);
-  const today = useLoad<{ items: Lead[] }>(isLeader ? null : "/api/today");
+  const { data, error, reload } = useLoad<Dash>(`/api/dashboard?day=${day}`, [callsRevision]);
+  const today = useLoad<{ items: Lead[] }>(isLeader ? null : "/api/today", [callsRevision]);
   const latest = useLoad<{ items: Report[] }>(`/api/reports?day=${day}`);
   const [adding, setAdding] = useState(false);
 
@@ -72,14 +72,14 @@ export function Dashboard() {
                 </div>
               )}
               <div className="card glass">
-                <h3>{isLeader ? "Team today" : "Your day"}</h3>
+                <h3>{isLeader ? "Team activity" : "Your activity"}</h3>
                 {data.reps.length === 0 ? <Empty title="No sales reps yet">{isLeader && <>Add reps in <a href="#/team">Team</a> and pair their phones.</>}</Empty> : (
                   <div className="table-wrap">
                     <table className="t">
-                      <thead><tr><th>Rep</th><th>Calls</th><th>Connected</th><th className="hide-sm">Talk</th><th className="hide-sm">Visits</th><th>Score</th></tr></thead>
+                      <thead><tr><th>Caller</th><th>Calls</th><th>Connected</th><th className="hide-sm">Talk</th><th className="hide-sm">Visits</th><th>Score</th></tr></thead>
                       <tbody>
                         {data.reps.map((r) => (
-                          <tr key={r.id} onClick={() => go(`/calls?rep=${r.id}`)}>
+                          <tr key={r.id} onClick={() => go(`/calls?rep=${r.id}&day=${day}`)}>
                             <td className="name">{r.name}</td>
                             <td>{r.stats.calls}</td>
                             <td>{r.stats.connected}</td>
@@ -115,14 +115,14 @@ export function Dashboard() {
               <div className="card glass tint-teal">
                 <h3><span className="ai-dot">✦</span> Daily summary</h3>
                 {!latest.data ? <Loading error={latest.error} /> : latest.data.items.length === 0
-                  ? <p className="small muted">The AI writes each rep's review at 8 pm IST.{isLeader ? " Owners can also run it from Reports." : ""}</p>
+                  ? <p className="small muted">AI call reviews run at 8 p.m. IST.{isLeader ? " Owners can also generate them from Reports." : ""}</p>
                   : latest.data.items.map((r) => (
                     <div key={r.id} style={{ padding: "6px 0" }}>
                       <b className="small">{r.user_name}</b>
                       <p className="small" style={{ color: "var(--ink-2)" }}>{r.ai?.headline || "No calls analysed."}</p>
                     </div>
                   ))}
-                <button className="btn btn-plain sm" style={{ padding: 0, marginTop: 6 }} onClick={() => go("/reports")}>Open reports <ChevronRight size={16} /></button>
+                <button className="btn btn-plain sm" style={{ padding: 0, marginTop: 6 }} onClick={() => go(`/reports?day=${day}`)}>Open reports <ChevronRight size={16} /></button>
               </div>
               <div className="card glass">
                 <h3>Stages</h3>

@@ -13,6 +13,7 @@ export interface Ctx {
   go: (hash: string) => void;
   openLead: (id: string) => void;
   openCall: (id: string) => void;
+  callsRevision: number;
   reloadMe: () => Promise<void>;
 }
 export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
@@ -101,12 +102,12 @@ export function Modal({ title, onClose, children, foot }: { title: string; onClo
 }
 
 export function Drawer({ onClose, children }: { onClose: () => void; children: ReactNode }) {
-  useEscape(onClose);
+  useEscape(() => { if (!document.querySelector(".modal")) onClose(); });
   return createPortal(
     <>
       <div className="drawer-dim" onClick={onClose} />
       <aside className="drawer" role="dialog" aria-modal="true">
-        <div className="row" style={{ justifyContent: "flex-end", marginBottom: -36 }}>
+        <div className="row drawer-close">
           <button className="round btn-glass" onClick={onClose} aria-label="Close"><X size={20} /></button>
         </div>
         {children}

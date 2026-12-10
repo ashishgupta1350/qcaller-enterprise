@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { PhoneIncoming, PhoneOutgoing } from "lucide-react";
 import { api, fmtDateTime, fmtDuration, fromLocalInput, toLocalInput, type LeadDetail, type Member, type Project } from "../api";
 import { CallStatus, Drawer, Field, Loading, Modal, PhoneInput, Score, StageChip, useAction, useApp, useLoad } from "../ui";
+import { InterestDetails } from "../LeadInterest";
 
 const EVENT_TEXT: Record<string, (d: Record<string, unknown>, label: (id: string) => string) => string> = {
   created: (d) => `Lead added (${d.source || "manual"})`,
@@ -13,23 +14,19 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>, label: (id: string
   dial: () => "Number opened on the phone to call",
   call: (d) => `${d.direction === "in" ? "Incoming" : "Outgoing"} call, ${d.answered ? fmtDuration(Number(d.duration_sec)) : "not answered"}`,
   call_analysed: (d) => `AI: ${d.summary || "call analysed"}`,
+  rep_details: () => "Rep saved after-call details",
 };
 
 export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void }) {
-  const { isLeader, me, stageLabel, openCall } = useApp();
-  const { data, error, setData } = useLoad<LeadDetail>(`/api/leads/${id}`);
+  const { isLeader, me, stageLabel, openCall, callsRevision } = useApp();
+  const { data, error, setData } = useLoad<LeadDetail>(`/api/leads/${id}`, [callsRevision]);
   const projects = useLoad<{ items: Project[] }>("/api/projects");
   const team = useLoad<{ items: Member[] }>(isLeader ? "/api/team" : null);
   const [note, setNote] = useState("");
   const [lostFor, setLostFor] = useState<string | null>(null);
   const [edit, setEdit] = useState<Record<string, string> | null>(null);
-  const [followAt, setFollowAt] = useState("");
-  const [followWhy, setFollowWhy] = useState("");
+  const [followUp, setFollowUp] = useState<{ date: string; reason: string } | null>(null);
   const { busy, run } = useAction();
-
-  useEffect(() => {
-    if (data) { setFollowAt(toLocalInput(data.lead.next_call_at)); setFollowWhy(data.lead.next_call_reason || ""); }
-  }, [data]);
 
   const update = async (body: Record<string, unknown>, done?: string) => {
     const r = await run(() => api<LeadDetail>(`/api/leads/${id}`, { method: "PUT", body }), done);
@@ -71,18 +68,45 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
               {projects.data?.items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </Field>
-          <Field label="Next call">
-            <div className="row" style={{ gap: 6 }}>
-              <input className="input" type="datetime-local" value={followAt} onChange={(e) => setFollowAt(e.target.value)} />
-            </div>
-          </Field>
         </div>
-        <div className="row" style={{ marginTop: 10, gap: 8 }}>
-          <input className="input grow" placeholder="Why (e.g. after 6 pm, wants site visit Sunday)" value={followWhy} onChange={(e) => setFollowWhy(e.target.value)} />
-          <button className="btn btn-glass sm" disabled={busy} onClick={() => update({ next_call_at: fromLocalInput(followAt), next_call_reason: followWhy }, followAt ? "Follow-up saved" : "Follow-up cleared")}>Save</button>
+        <div className="lead-follow-up">
+          <div className="grow">
+            <h3>Next follow-up</h3>
+            <div>{lead.next_call_at ? `${fmtDateTime(lead.next_call_at)} IST` : "No follow-up scheduled"}</div>
+            {lead.next_call_reason && <p className="small muted">{lead.next_call_reason}</p>}
+          </div>
+          <button className="btn btn-glass sm" disabled={busy} onClick={() =>
+            setFollowUp({ date: toLocalInput(lead.next_call_at), reason: lead.next_call_reason || "" })}>
+            {lead.next_call_at ? "Edit follow-up" : "Schedule follow-up"}
+          </button>
         </div>
         {lead.stage === "lost" && lead.lost_reason && <div className="note tone-wait" style={{ marginTop: 10 }}>Lost: {lead.lost_reason}</div>}
       </div>
+
+      {followUp && (
+        <Modal title={lead.next_call_at ? "Edit follow-up" : "Schedule follow-up"} onClose={() => { if (!busy) setFollowUp(null); }} foot={<>
+          <button className="btn btn-glass sm" disabled={busy} onClick={() => setFollowUp(null)}>Cancel</button>
+          <button className="btn btn-primary sm" disabled={busy || (!followUp.date && !lead.next_call_at)} onClick={async () => {
+            const at = fromLocalInput(followUp.date);
+            const reason = followUp.reason.trim();
+            if (await update({
+              next_call_at: at, ...(reason !== (lead.next_call_reason || "") ? { next_call_reason: reason } : {}),
+            }, at ? "Follow-up saved" : "Follow-up cleared")) setFollowUp(null);
+          }}>Save follow-up</button>
+        </>}>
+          <Field label="Date and time (IST)"><input className="input" type="datetime-local" aria-label="Date and time (IST)"
+            value={followUp.date} disabled={busy} onChange={(e) => setFollowUp({ ...followUp, date: e.target.value })} /></Field>
+          <Field label="Reason"><textarea className="input" aria-label="Follow-up reason" value={followUp.reason} maxLength={200}
+            disabled={busy} onChange={(e) => setFollowUp({ ...followUp, reason: e.target.value })} /></Field>
+          {lead.next_call_at && followUp.date && <button className="btn btn-plain sm" type="button" disabled={busy}
+            onClick={() => setFollowUp({ ...followUp, date: "" })}>Clear date and time</button>}
+        </Modal>
+      )}
+
+      {(lead.interest?.purchase || lead.interest?.visit) && <>
+        <h2 className="section-title">Buyer interest</h2>
+        <div className="card glass"><InterestDetails interest={lead.interest} /></div>
+      </>}
 
       <h2 className="section-title">Details {!edit && <button className="see btn-plain" style={{ border: 0, background: "none" }} onClick={() => setEdit({ name: lead.name, email: lead.email || "", budget: lead.budget || "", configuration: lead.configuration || "", purpose: lead.purpose || "", notes: lead.notes || "", ...(isLeader ? { phone: lead.phone || "" } : {}) })}>Edit</button>}</h2>
       <div className="card glass">

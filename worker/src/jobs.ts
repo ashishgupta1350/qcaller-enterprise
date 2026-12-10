@@ -1,17 +1,20 @@
 import type { Env } from "./env";
 import { newId } from "./http";
 import { GeminiError } from "./ai/gemini";
+import { classifyStoredCall } from "./ai/interest";
 import { buildDailyReports, buildPlaybook, processCall } from "./ai/pipeline";
 import { istDay } from "../../shared/domain";
 
-export type JobKind = "process_call" | "build_playbook";
+export type JobKind = "process_call" | "build_playbook" | "classify_interest";
 const MAX_ATTEMPTS = 5;
 
 export async function enqueue(env: Env, companyId: string, kind: JobKind, ref: string): Promise<void> {
   const now = Date.now();
   await env.DB.prepare("DELETE FROM jobs WHERE kind = ? AND ref = ? AND status IN ('queued', 'failed')").bind(kind, ref).run();
-  await env.DB.prepare("INSERT INTO jobs (id, company_id, kind, ref, status, attempts, run_after, updated_at) VALUES (?, ?, ?, ?, 'queued', 0, ?, ?)")
-    .bind(newId("job"), companyId, kind, ref, now, now).run();
+  await env.DB.prepare(`INSERT INTO jobs (id, company_id, kind, ref, status, attempts, run_after, updated_at)
+    SELECT ?, ?, ?, ?, 'queued', 0, ?, ? WHERE ? != 'process_call'
+      OR EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ?)`)
+    .bind(newId("job"), companyId, kind, ref, now, now, kind, ref, companyId).run();
 }
 
 /** Runs due jobs one at a time until the time budget is spent. Called by the every-minute cron. */
@@ -30,6 +33,7 @@ export async function runJobs(env: Env, budgetMs = 10 * 60_000): Promise<number>
     try {
       if (job.kind === "process_call") await processCall(env, job.ref);
       else if (job.kind === "build_playbook") await buildPlaybook(env, job.ref);
+      else if (job.kind === "classify_interest") await classifyStoredCall(env, job.ref);
       await env.DB.prepare("UPDATE jobs SET status = 'done', error = NULL, updated_at = ? WHERE id = ?").bind(Date.now(), job.id).run();
       done++;
     } catch (error) {

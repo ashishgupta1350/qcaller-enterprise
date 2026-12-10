@@ -1,4 +1,4 @@
-import type { CallAnalysis, Criterion, Playbook, RepDayStats } from "../../shared/domain";
+import type { CallAnalysis, Criterion, LeadInterest, Playbook, RepDayStats } from "../../shared/domain";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -28,6 +28,7 @@ export interface Lead {
   source: string; stage: string; lost_reason: string | null; assigned_to: string | null; rep_name: string | null; budget: string | null;
   configuration: string | null; purpose: string | null; notes: string | null; next_call_at: number | null; next_call_reason: string | null;
   attempts: number; last_call_at: number | null; buyer_potential: number | null; created_at: number; updated_at: number;
+  interest?: LeadInterest;
   reason?: "new" | "followup" | "retry"; priority?: number;
 }
 export interface Call {
@@ -47,7 +48,8 @@ export interface Knowledge {
   playbooks: { id: string; version: number; status: "draft" | "active" | "retired"; content: Playbook | null; created_at: number; activated_at: number | null }[];
   building: { status: string; error: string | null } | null;
 }
-export interface Dashboard { day: string; reps: { id: string; name: string; stats: RepDayStats }[]; pipeline: { stage: string; n: number }[]; new_leads: number; unassigned: number }
+export interface CallerActivity { id: string; name: string; role: Role; stats: RepDayStats }
+export interface Dashboard { day: string; reps: CallerActivity[]; pipeline: { stage: string; n: number }[]; new_leads: number; unassigned: number }
 export interface Report { id: string; user_id: string; user_name: string; day: string; stats: RepDayStats; ai: { headline: string; good: string[]; bad: string[]; improve: string[] } | null; created_at: number }
 
 // ---------- formatting ----------

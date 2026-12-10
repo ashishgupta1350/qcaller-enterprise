@@ -2,10 +2,13 @@ import { useMemo, useState } from "react";
 import { Camera, FileSpreadsheet, Globe, Keyboard, Megaphone, Plus, Search, Upload } from "lucide-react";
 import { api, fmtAgo, fmtDateTime, type Lead, type LeadDetail, type Member, type Project } from "../api";
 import { Empty, Field, Loading, Modal, PhoneInput, StageChip, useAction, useApp, useLoad } from "../ui";
+import { PURCHASE_INTEREST, VISIT_INTEREST } from "../../../shared/domain";
+import { InterestBadges } from "../LeadInterest";
 
 export function Leads() {
   const { isLeader, me, go, openLead } = useApp();
   const [stage, setStage] = useState("");
+  const [interest, setInterest] = useState("");
   const [project, setProject] = useState("");
   const [rep, setRep] = useState("");
   const [q, setQ] = useState("");
@@ -18,6 +21,7 @@ export function Leads() {
   if (project) params.set("project", project);
   if (rep === "none") params.set("unassigned", "1"); else if (rep) params.set("rep", rep);
   if (q.trim()) params.set("q", q.trim());
+  if (interest) params.set("interest", interest);
   const { data, error, reload } = useLoad<{ items: Lead[] }>(`/api/leads?${params}`);
   const projects = useLoad<{ items: Project[] }>("/api/projects");
   const team = useLoad<{ items: Member[] }>(isLeader ? "/api/team" : null);
@@ -56,6 +60,15 @@ export function Leads() {
           <option value="">All projects</option>
           {projects.data?.items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
+        <select className="input" value={interest} onChange={(e) => setInterest(e.target.value)} aria-label="Buyer interest">
+          <option value="">All buyer interest</option>
+          <optgroup label="Purchase">
+            {Object.entries(PURCHASE_INTEREST).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </optgroup>
+          <optgroup label="Site visits">
+            {Object.entries(VISIT_INTEREST).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </optgroup>
+        </select>
         {isLeader && (
           <select className="input" value={rep} onChange={(e) => setRep(e.target.value)} aria-label="Rep">
             <option value="">Everyone</option>
@@ -85,7 +98,9 @@ export function Leads() {
       )}
 
       {!data ? <Loading error={error} /> : rows.length === 0 ? (
-        <div className="card glass"><Empty title={data.items.length ? "No leads in this stage" : "No leads yet"}>{isLeader ? "Add a lead, or import your Excel sheet." : "Leads the owner assigns to you will show up here."}</Empty></div>
+        <div className="card glass"><Empty title={stage || interest || project || rep || q.trim() ? "No leads match these filters" : "No leads yet"}>
+          {stage || interest || project || rep || q.trim() ? "Change a filter to see more leads." : isLeader ? "Add a lead, or import your Excel sheet." : "Leads the owner assigns to you will show up here."}
+        </Empty></div>
       ) : (
         <div className="table-wrap glass">
           <table className="t">
@@ -100,7 +115,7 @@ export function Leads() {
                 <tr key={l.id} className={selected.has(l.id) ? "sel" : ""} onClick={() => openLead(l.id)}>
                   {isLeader && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.name}`} checked={selected.has(l.id)} onChange={() => toggle(l.id)} /></td>}
                   <td><div className="name">{l.name}</div><div className="sub">{l.phone || l.phone_masked} · {l.source}</div></td>
-                  <td><StageChip id={l.stage} /></td>
+                  <td><StageChip id={l.stage} /><InterestBadges interest={l.interest} /></td>
                   <td className="hide-sm">{l.project_name || <span className="muted">–</span>}</td>
                   {isLeader && <td className="hide-sm">{l.rep_name || <span className="chip tone-wait">Unassigned</span>}</td>}
                   <td className="hide-sm">{l.next_call_at ? fmtDateTime(l.next_call_at) : <span className="muted">–</span>}</td>

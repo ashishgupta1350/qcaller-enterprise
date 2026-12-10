@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { InstallAppButton } from "../InstallApp";
 
 interface Config { google_client_id: string | null; dev_login: boolean; company_name: string }
 declare global {
@@ -70,6 +71,7 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
           </form>
         )}
         {error && <div className="note tone-bad" style={{ marginTop: 14 }}>{error}</div>}
+        <InstallAppButton className="btn btn-glass install-login" />
         <p className="small muted" style={{ marginTop: 18 }}>Sales reps: sign in with the Google account the owner added, or just use QCaller on your phone.</p>
       </div>
     </div>
