@@ -59,22 +59,106 @@ export async function processCall(env: Env, callId: string): Promise<void> {
 
   // 2. Analyse with the lead, project and (if not learning) the active playbook.
   if (!(await set({ status: "analysing" })).meta.changes) return;
-  const lead = call.lead_id
-    ? await env.DB.prepare("SELECT name, stage, budget, configuration, purpose, notes FROM leads WHERE id = ?").bind(call.lead_id).first<Record<string, string | null>>()
+  const { lead, project, playbook } = await loadCallContext(env, call.lead_id, call.project_id);
+  const now = Date.now();
+  const { lines, analysis, score, learning, salesCall, learningItems, followup } = await analyzeTranscript(env, {
+    startedAt: call.started_at,
+    direction: call.direction === "in" ? "in" : "out",
+    durationSec: call.duration_sec,
+    rawLines: raw,
+    lead,
+    project,
+    playbook,
+    now,
+  });
+
+  // 3. Save the call, feed learning mode, and update the lead.
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare("UPDATE calls SET status = 'ready', transcript = ?, summary = ?, analysis = ?, score = ?, learning = ?, error = NULL, updated_at = ? WHERE id = ?")
+      .bind(JSON.stringify(lines), analysis.summary, JSON.stringify(analysis), score, learning && salesCall ? 1 : 0, now, callId),
+  ];
+  if (learning && salesCall && project) {
+    for (const item of learningItems) {
+      if (!item?.text || !["question", "objection", "fact", "pitch"].includes(item.kind)) continue;
+      statements.push(env.DB.prepare(`INSERT INTO learning_items (id, company_id, project_id, call_id, kind, text, answer, quality, created_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`)
+        .bind(newId("li"), call.company_id, project.id, callId, item.kind, String(item.text).slice(0, 1000), item.answer ? String(item.answer).slice(0, 1500) : null, item.quality || null, now, callId));
+    }
+  }
+  if (call.lead_id) {
+    if (salesCall) statements.push(...leadEnrichment(env, { ...call, lead_id: call.lead_id }, analysis, now, followup));
+    statements.push(env.DB.prepare(`INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
+      SELECT ?, ?, ?, NULL, 'call_analysed', ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`)
+      .bind(newId("ev"), call.company_id, call.lead_id, JSON.stringify({ call_id: callId, summary: analysis.summary, score, suggested_stage: analysis.suggested_stage }), now, callId));
+  }
+  await env.DB.batch(statements);
+
+  if (score != null) {
+    const settings = await env.DB.prepare("SELECT reps_see_scores FROM settings WHERE company_id = ?").bind(call.company_id).first<{ reps_see_scores: number }>();
+    if (settings?.reps_see_scores) {
+      await notify(env, call.company_id, call.user_id, "call_scored", `Call scored ${score}/100`, analysis.tips?.[0] || analysis.summary, { lead_id: call.lead_id, call_id: callId });
+    }
+  }
+}
+
+export interface ProjectContext {
+  id: string;
+  name: string;
+  city: string | null;
+  learning: number;
+  active_playbook_id: string | null;
+}
+
+export async function loadCallContext(env: Env, leadId: string | null, projectId: string | null): Promise<{
+  lead: Record<string, string | null> | null;
+  project: ProjectContext | null;
+  playbook: Playbook | null;
+}> {
+  const leadRow = leadId
+    ? await env.DB.prepare("SELECT name, stage, budget, configuration, purpose, notes, project_id FROM leads WHERE id = ?").bind(leadId).first<Record<string, string | null>>()
     : null;
-  const project = call.project_id
-    ? await env.DB.prepare("SELECT id, name, city, learning, active_playbook_id FROM projects WHERE id = ?").bind(call.project_id).first<{ id: string; name: string; city: string | null; learning: number; active_playbook_id: string | null }>()
+  const effectiveProjectId = projectId || leadRow?.project_id || null;
+  const lead = leadRow ? {
+    name: leadRow.name,
+    stage: leadRow.stage,
+    budget: leadRow.budget,
+    configuration: leadRow.configuration,
+    purpose: leadRow.purpose,
+    notes: leadRow.notes,
+  } : null;
+  const project = effectiveProjectId
+    ? await env.DB.prepare("SELECT id, name, city, learning, active_playbook_id FROM projects WHERE id = ?").bind(effectiveProjectId).first<ProjectContext>()
     : null;
   const playbookRow = project?.active_playbook_id
     ? await env.DB.prepare("SELECT content FROM playbooks WHERE id = ?").bind(project.active_playbook_id).first<{ content: string }>()
     : null;
   const playbook = playbookRow ? parseJson<Playbook | null>(playbookRow.content, null) : null;
+  return { lead, project, playbook };
+}
+
+export interface AnalyzeTranscriptInput {
+  startedAt: number;
+  direction: "in" | "out";
+  durationSec: number;
+  rawLines: RawLine[];
+  lead: Record<string, string | null> | null;
+  project: ProjectContext | null;
+  playbook: Playbook | null;
+  extraContext?: string;
+  now?: number;
+}
+
+/** Shared Gemini call summarisation and coaching analysis used for both QCaller and MCube calls. */
+export async function analyzeTranscript(env: Env, input: AnalyzeTranscriptInput) {
+  const { startedAt, direction, durationSec, rawLines, lead, project, playbook, extraContext } = input;
+  const now = input.now ?? Date.now();
   const learning = !project || project.learning === 1 || !playbook;
-  const timed = raw.some((l) => l.sec > 0);
-  const transcriptText = raw.map((l) => `${timed ? `[${l.sec}s] ` : ""}${l.speaker || "?"}: ${l.text}`).join("\n");
+  const timed = rawLines.some((l) => l.sec > 0);
+  const transcriptText = rawLines.map((l) => `${timed ? `[${l.sec}s] ` : ""}${l.speaker || "?"}: ${l.text}`).join("\n");
   const prompt = [
-    `Original call time (IST): ${new Date(call.started_at + 330 * 60_000).toISOString().slice(0, 16).replace("T", " ")}. Resolve "tomorrow" and weekdays relative to this date.`,
-    `Call: ${call.direction === "out" ? "the rep called the customer" : "the customer called the rep"}, ${Math.round(call.duration_sec / 60)} min.`,
+    `Original call time (IST): ${new Date(startedAt + 330 * 60_000).toISOString().slice(0, 16).replace("T", " ")}. Resolve "tomorrow" and weekdays relative to this date.`,
+    `Call: ${direction === "out" ? "the rep called the customer" : "the customer called the rep"}, ${Math.round(durationSec / 60)} min.`,
+    extraContext || "",
     project ? `Project: ${project.name}${project.city ? ", " + project.city : ""}.` : "Project: not set.",
     lead ? `Lead before this call: ${JSON.stringify(lead)}` : "",
     playbook && !learning ? `PLAYBOOK (the truth to check the rep against):\n${JSON.stringify(playbook)}` : "",
@@ -98,9 +182,9 @@ ${learning
   ].filter(Boolean).join("\n\n");
 
   const reply = await generateJson<AnalysisReply>(env, env.ANALYSIS_MODEL ? [env.ANALYSIS_MODEL] : MODELS.analysis, SYSTEM, prompt, 150_000);
-  if (!reply.summary) console.warn("analysis reply without summary", callId, Object.keys(reply).join(","));
+  if (!reply.summary) console.warn("analysis reply without summary", Object.keys(reply).join(","));
   const repLabel = String(reply.rep_speaker || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const lines: Line[] = raw.map((l) => ({
+  const lines: Line[] = rawLines.map((l) => ({
     sec: l.sec,
     speaker: !l.speaker || !repLabel ? l.speaker : l.speaker === repLabel ? "Rep" : "Customer",
     text: l.text,
@@ -108,9 +192,8 @@ ${learning
   // Calls with colleagues, vendors or family are kept but never scored or learnt from.
   const salesCall = reply.sales_call !== false;
   const scoring = !learning && salesCall;
-  const interest = salesCall ? parseCallInterest(reply.interest, lines, call.started_at) : {};
-  const now = Date.now();
-  const followup = salesCall && interest.purchase?.bucket !== "declined" ? planAiFollowup(reply.agreed_followup, interest.visit, lines, call.started_at, now) : undefined;
+  const interest = salesCall ? parseCallInterest(reply.interest, lines, startedAt) : {};
+  const followup = salesCall && interest.purchase?.bucket !== "declined" ? planAiFollowup(reply.agreed_followup, interest.visit, lines, startedAt, now) : undefined;
   const analysis: CallAnalysis = {
     summary: String(reply.summary || ""),
     sales_call: salesCall,
@@ -128,34 +211,8 @@ ${learning
     }),
   };
   const score = scoring ? overallScore(analysis.scores || {}) : null;
-
-  // 3. Save the call, feed learning mode, and update the lead.
-  const statements: D1PreparedStatement[] = [
-    env.DB.prepare("UPDATE calls SET status = 'ready', transcript = ?, summary = ?, analysis = ?, score = ?, learning = ?, error = NULL, updated_at = ? WHERE id = ?")
-      .bind(JSON.stringify(lines), analysis.summary, JSON.stringify(analysis), score, learning && salesCall ? 1 : 0, now, callId),
-  ];
-  if (learning && salesCall && project && Array.isArray(reply.learning_items)) {
-    for (const item of reply.learning_items.slice(0, 15)) {
-      if (!item?.text || !["question", "objection", "fact", "pitch"].includes(item.kind)) continue;
-      statements.push(env.DB.prepare(`INSERT INTO learning_items (id, company_id, project_id, call_id, kind, text, answer, quality, created_at)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`)
-        .bind(newId("li"), call.company_id, project.id, callId, item.kind, String(item.text).slice(0, 1000), item.answer ? String(item.answer).slice(0, 1500) : null, item.quality || null, now, callId));
-    }
-  }
-  if (call.lead_id) {
-    if (salesCall) statements.push(...leadEnrichment(env, { ...call, lead_id: call.lead_id }, analysis, now, followup));
-    statements.push(env.DB.prepare(`INSERT INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
-      SELECT ?, ?, ?, NULL, 'call_analysed', ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`)
-      .bind(newId("ev"), call.company_id, call.lead_id, JSON.stringify({ call_id: callId, summary: analysis.summary, score, suggested_stage: analysis.suggested_stage }), now, callId));
-  }
-  await env.DB.batch(statements);
-
-  if (score != null) {
-    const settings = await env.DB.prepare("SELECT reps_see_scores FROM settings WHERE company_id = ?").bind(call.company_id).first<{ reps_see_scores: number }>();
-    if (settings?.reps_see_scores) {
-      await notify(env, call.company_id, call.user_id, "call_scored", `Call scored ${score}/100`, analysis.tips?.[0] || analysis.summary, { lead_id: call.lead_id, call_id: callId });
-    }
-  }
+  const learningItems = Array.isArray(reply.learning_items) ? reply.learning_items.slice(0, 15) : [];
+  return { lines, analysis, score, learning, salesCall, learningItems, followup };
 }
 
 const clamp = (value: unknown, min: number, max: number): number | undefined => {

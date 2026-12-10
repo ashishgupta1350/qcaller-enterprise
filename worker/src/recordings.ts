@@ -14,6 +14,10 @@ export async function putRecording(env: Env, key: string, body: ReadableStream, 
   await env.RECORDINGS.put(key, body, { expirationTtl: RECORDING_DAYS * 86_400, metadata: { type, size } satisfies RecordingMeta });
 }
 
+export async function putRecordingBytes(env: Env, key: string, bytes: ArrayBuffer, type: string): Promise<void> {
+  await env.RECORDINGS.put(key, bytes, { expirationTtl: RECORDING_DAYS * 86_400, metadata: { type, size: bytes.byteLength } satisfies RecordingMeta });
+}
+
 /** The recording as a stream, or null when it is missing or has expired. */
 export async function getRecording(env: Env, key: string): Promise<{ body: ReadableStream; type: string; size: number } | null> {
   const { value, metadata } = await env.RECORDINGS.getWithMetadata<RecordingMeta>(key, "stream");
@@ -26,4 +30,31 @@ export async function getRecordingBytes(env: Env, key: string): Promise<{ bytes:
   const { value, metadata } = await env.RECORDINGS.getWithMetadata<RecordingMeta>(key, "arrayBuffer");
   if (!value) return null;
   return { bytes: value, type: metadata?.type || "audio/ogg" };
+}
+
+/** Serves an audio ArrayBuffer with HTTP Range support so browsers can seek. */
+export function streamAudioBytes(bytes: ArrayBuffer, type: string, request: Request): Response {
+  const range = request.headers.get("range");
+  const match = range?.match(/bytes=(\d*)-(\d*)/);
+  const size = bytes.byteLength;
+  if (match && (match[1] || match[2])) {
+    const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+    const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+    if (start >= size || start > end) {
+      return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+    }
+    return new Response(bytes.slice(start, end + 1), {
+      status: 206,
+      headers: {
+        "content-type": type,
+        "content-range": `bytes ${start}-${end}/${size}`,
+        "content-length": String(end - start + 1),
+        "accept-ranges": "bytes",
+        "cache-control": "private, max-age=3600",
+      },
+    });
+  }
+  return new Response(bytes, {
+    headers: { "content-type": type, "content-length": String(size), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" },
+  });
 }

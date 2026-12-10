@@ -15,6 +15,13 @@ export interface Env {
   TRANSCRIBE_MODEL?: string;
   ANALYSIS_MODEL?: string;
   PLAYBOOK_MODEL?: string;
+  /** MCube telephony integration (all optional; stored in .dev.vars locally and Wrangler secrets in production). */
+  MCUBE_API_TOKEN?: string;
+  MCUBE_API_URL?: string;
+  MCUBE_AEID?: string;
+  MCUBE_WEBHOOK_SECRET?: string;
+  MCUBE_FORWARD_WEBHOOK_URL?: string;
+  MCUBE_COMPANY_ID?: string;
 }
 
 export interface User {

@@ -5,6 +5,8 @@ import { endSession, sessionUser, startSession, userForEmail, verifyGoogleToken,
 import { enqueue, runDailyReports, runJobs } from "./jobs";
 import { handleDevice } from "./api/device";
 import { deleteCall, purgeDeletedRecordings } from "./api/call-deletion";
+import { createLeadFromMcubeCall, getMcubeCallRow, listMcubeCalls, mcubeCallView, retryMcubeCall, streamMcubeRecording, syncMcubeNow } from "./api/mcube";
+import { handleMcubeWebhook, pollMcubeCalls } from "./mcube";
 import {
   addNote, assignMany, callView, createLead, getCall, importLeads, leadDetail, listCalls, listLeads, streamRecording, todayList, updateLead,
 } from "./api/leads";
@@ -26,6 +28,11 @@ export default {
         if (request.method === "PUT" && path.endsWith("/recording")) kickJobs(env, ctx);
         return response;
       }
+      if (path === "/api/integrations/mcube/hangup") {
+        const result = await handleMcubeWebhook(env, request, url, ctx);
+        if (result.queued) kickJobs(env, ctx);
+        return json(result);
+      }
       return await handleWeb(env, request, path, url, ctx);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
@@ -39,7 +46,10 @@ export default {
       ctx.waitUntil(runDailyReports(env));
       return;
     }
-    ctx.waitUntil(runJobs(env, 13 * 60_000));
+    ctx.waitUntil((async () => {
+      await pollMcubeCalls(env).catch((err) => console.warn("MCube poll failed", (err as Error).message));
+      await runJobs(env, 13 * 60_000);
+    })());
     ctx.waitUntil(purgeDeletedRecordings(env));
   },
 } satisfies ExportedHandler<Env>;
@@ -132,6 +142,28 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
     await enqueue(env, user.company_id, "process_call", call.id);
     kickJobs(env, ctx);
     return json({ ok: true });
+  }
+
+  // MCube live calls
+  if (method === "GET" && path === "/api/mcube/calls") return json(await listMcubeCalls(env, user, url, seeScores));
+  if (method === "POST" && path === "/api/mcube/sync") {
+    const result = await syncMcubeNow(env, user);
+    if (result.queued > 0) kickJobs(env, ctx);
+    return json(result);
+  }
+  if ((m = path.match(/^\/api\/mcube\/calls\/([\w-]+)$/)) && method === "GET") {
+    return json(mcubeCallView(await getMcubeCallRow(env, user, m[1]), user, seeScores, true));
+  }
+  if ((m = path.match(/^\/api\/mcube\/calls\/([\w-]+)\/audio$/)) && method === "GET") {
+    return streamMcubeRecording(env, user, m[1], request);
+  }
+  if ((m = path.match(/^\/api\/mcube\/calls\/([\w-]+)\/retry$/)) && method === "POST") {
+    const result = await retryMcubeCall(env, user, m[1]);
+    kickJobs(env, ctx);
+    return json(result);
+  }
+  if ((m = path.match(/^\/api\/mcube\/calls\/([\w-]+)\/lead$/)) && method === "POST") {
+    return json(await createLeadFromMcubeCall(env, user, m[1], await body(request), seeScores), 201);
   }
 
   // Projects and knowledge base

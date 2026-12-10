@@ -3,7 +3,7 @@ import type { Env, User } from "../env";
 import { HttpError, newId, parseJson, sha256, str } from "../http";
 import { isLeader, scope } from "../auth";
 import { notify } from "../notify";
-import { getRecordingBytes, RECORDING_DAYS } from "../recordings";
+import { getRecordingBytes, RECORDING_DAYS, streamAudioBytes } from "../recordings";
 import { groundedStage } from "../ai/interest";
 
 export interface LeadRow {
@@ -395,23 +395,8 @@ export async function leadDetail(env: Env, user: User, id: string, repsSeeScores
 /** Streams a recording with HTTP Range support so the audio player can seek. */
 export async function streamRecording(env: Env, call: CallRow, request: Request): Promise<Response> {
   if (!call.recording_key) throw new HttpError(404, "This call has no recording.");
-  const range = request.headers.get("range");
-  const match = range?.match(/bytes=(\d*)-(\d*)/);
   // KV has no ranged reads; recordings are at most 25 MiB, so read it whole and slice.
   const object = await getRecordingBytes(env, call.recording_key);
   if (!object) throw new HttpError(404, `Recording is no longer stored (recordings are kept ${RECORDING_DAYS} days).`);
-  const { bytes, type } = object;
-  const size = bytes.byteLength;
-  if (match && (match[1] || match[2])) {
-    const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
-    const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
-    if (start >= size || start > end) {
-      return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
-    }
-    return new Response(bytes.slice(start, end + 1), {
-      status: 206,
-      headers: { "content-type": type, "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" },
-    });
-  }
-  return new Response(bytes, { headers: { "content-type": type, "content-length": String(size), "accept-ranges": "bytes", "cache-control": "private, max-age=3600" } });
+  return streamAudioBytes(object.bytes, object.type, request);
 }
