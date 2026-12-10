@@ -1,4 +1,4 @@
-import type { CallAnalysis, Criterion, LeadInterest, Playbook, RepDayStats } from "../../shared/domain";
+import type { ActionKind, ActionStatus, AgentAiOverview, CallAnalysis, Criterion, LeadInterest, Playbook, RepDayStats } from "../../shared/domain";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -69,6 +69,164 @@ export interface Knowledge {
 export interface CallerActivity { id: string; name: string; role: Role; stats: RepDayStats }
 export interface Dashboard { day: string; reps: CallerActivity[]; pipeline: { stage: string; n: number }[]; new_leads: number; unassigned: number }
 export interface Report { id: string; user_id: string; user_name: string; day: string; stats: RepDayStats; ai: { headline: string; good: string[]; bad: string[]; improve: string[] } | null; created_at: number }
+
+export type SummaryPeriod = "day" | "week" | "month";
+export interface WindowMetric { day: number; week: number; month: number }
+export interface WindowRate { day: number | null; week: number | null; month: number | null }
+
+export interface AgentRosterItem {
+  agent_key: string;
+  agent_name: string;
+  emp_phone: string | null;
+  sources: ("mcube" | "qcaller")[];
+  completed: WindowMetric;
+  attempts: WindowMetric;
+  connect_rate: WindowRate;
+  talk_sec: WindowMetric;
+  avg_talk_sec: WindowMetric;
+  sales_calls: number;
+  hot_leads: number;
+  visits: number;
+  avg_potential: number | null;
+  pending_actions: number;
+  overdue_actions: number;
+  last_call_at: number | null;
+}
+
+export interface AgentRecentCall {
+  id: string;
+  source: "mcube" | "qcaller";
+  started_at: number;
+  direction: "in" | "out";
+  duration_sec: number;
+  lead_id: string | null;
+  client_name: string | null;
+  phone: string;
+  phone_masked: string;
+  group_name: string | null;
+  status: string;
+  sales_call: boolean | null;
+  buyer_potential: number | null;
+  suggested_stage: string | null;
+  summary: string | null;
+  next_step: string | null;
+  pending_actions: number;
+}
+
+export interface AgentCachedOverview {
+  overview: AgentAiOverview;
+  call_count: number;
+  model: string | null;
+  updated_at: number;
+  stale: boolean;
+  fallback?: boolean;
+}
+
+export interface AgentSelectedDetail {
+  agent_key: string;
+  agent_name: string;
+  emp_phone: string | null;
+  sources: ("mcube" | "qcaller")[];
+  completed: WindowMetric;
+  attempts: WindowMetric;
+  connect_rate: WindowRate;
+  talk_sec: WindowMetric;
+  avg_talk_sec: WindowMetric;
+  properties: {
+    total_attempts: number;
+    completed_calls: number;
+    missed_calls: number;
+    connect_rate: number | null;
+    inbound_completed: number;
+    outbound_completed: number;
+    inbound_attempts: number;
+    outbound_attempts: number;
+    total_talk_sec: number;
+    avg_talk_sec: number;
+    longest_call_sec: number;
+    median_talk_sec: number;
+    duration_buckets: { short_under_30s: number; medium_30s_to_2m: number; deep_over_2m: number };
+    analysed_calls: number;
+    sales_calls: number;
+    non_sales_calls: number;
+    sales_yield_pct: number | null;
+    avg_potential: number | null;
+    hot_prospects: number;
+    warm_prospects: number;
+    low_prospects: number;
+    avg_score: number | null;
+    visits_planned_or_agreed: number;
+    buying_intent: number;
+    evaluating_intent: number;
+    declined_intent: number;
+    disconnected_by: { customer: number; executive: number; other: number };
+    active_span: { first_call_at: number | null; last_call_at: number | null; peak_hour_label: string | null };
+    stages: { stage: string; count: number }[];
+    groups: { name: string; calls: number; completed: number; talk_sec: number }[];
+    daily_trend: { day: string; label: string; completed: number; attempts: number; talk_sec: number }[];
+    actions_summary: { pending: number; overdue: number; callbacks: number; materials: number; done: number };
+  };
+  general_summary: string;
+  ai_overview: AgentCachedOverview | null;
+  recent_calls: AgentRecentCall[];
+}
+
+export interface AgentSummaryResponse {
+  period: SummaryPeriod;
+  period_ref: string;
+  team: {
+    completed: WindowMetric;
+    attempts: WindowMetric;
+    pending_actions: number;
+    hot_leads: number;
+    visits: number;
+  };
+  agents: AgentRosterItem[];
+  selected: AgentSelectedDetail | null;
+}
+
+export interface CallActionItem {
+  id: string;
+  call_source: "mcube" | "qcaller";
+  call_id: string;
+  lead_id: string | null;
+  lead_name: string | null;
+  lead_stage: string | null;
+  agent_name: string;
+  agent_key: string;
+  agent_user_id: string | null;
+  client_name: string | null;
+  client_phone: string | null;
+  client_phone_masked: string;
+  kind: ActionKind;
+  title: string;
+  details: string | null;
+  due_at: number | null;
+  due_label: string | null;
+  status: ActionStatus;
+  source_quote: string | null;
+  call_started_at: number | null;
+  call_direction: string | null;
+  call_duration_sec: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ActionsResponse {
+  items: CallActionItem[];
+  counts: {
+    pending: number;
+    done: number;
+    dismissed: number;
+    overdue: number;
+    due_today: number;
+    callbacks: number;
+    materials: number;
+    site_visits: number;
+  };
+  agents: { agent_key: string; agent_name: string; pending: number; callbacks: number; overdue: number }[];
+  unscanned_calls: number;
+}
 
 // ---------- formatting ----------
 const IST: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata" };

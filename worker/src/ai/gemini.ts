@@ -8,10 +8,28 @@ import type { Env } from "../env";
 const BASE = "https://generativelanguage.googleapis.com";
 export const MODELS = {
   transcribe: "models/gemini-3.5-transcribe",
-  transcribeFallback: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
-  analysis: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
-  playbook: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
+  transcribeFallback: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  analysis: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+  playbook: ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
 };
+
+// Short per-isolate cooldown when a model returns 429/503 so batch jobs skip straight to a healthy fallback.
+const modelCooldownUntil = new Map<string, number>();
+const COOLDOWN_MS = 60_000;
+
+function orderedModels(models: string[]): string[] {
+  if (models.length <= 1) return models;
+  const now = Date.now();
+  const ready = models.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+  const cooling = models.filter((m) => (modelCooldownUntil.get(m) ?? 0) > now);
+  return [...ready, ...cooling];
+}
+
+function noteModelError(model: string, error: unknown) {
+  if (error instanceof GeminiError && error.retryable && /HTTP (429|503)/.test(error.message)) {
+    modelCooldownUntil.set(model, Date.now() + COOLDOWN_MS);
+  }
+}
 
 export class GeminiError extends Error {
   constructor(message: string, public retryable: boolean) {
@@ -188,11 +206,12 @@ async function generate(env: Env, model: string, parts: Part[], json: boolean, t
 
 export async function generateText(env: Env, models: string[], parts: Part[], timeout = 120_000, system?: string): Promise<string> {
   let last: unknown;
-  for (const model of models) {
+  for (const model of orderedModels(models)) {
     try {
       return await generate(env, model, parts, false, timeout, system);
     } catch (error) {
       last = error;
+      noteModelError(model, error);
       if (error instanceof GeminiError && !error.retryable) break;
     }
   }
@@ -202,7 +221,7 @@ export async function generateText(env: Env, models: string[], parts: Part[], ti
 /** JSON output with model fallback. The caller validates the shape. */
 export async function generateJson<T>(env: Env, models: string[], system: string, prompt: string, timeout = 120_000): Promise<T> {
   let last: unknown;
-  for (const model of models) {
+  for (const model of orderedModels(models)) {
     try {
       const text = await generate(env, model, [{ text: prompt }], true, timeout, system);
       let parsed: unknown = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
@@ -216,6 +235,7 @@ export async function generateJson<T>(env: Env, models: string[], system: string
       return parsed as T;
     } catch (error) {
       last = error;
+      noteModelError(model, error);
       if (error instanceof GeminiError && !error.retryable) break;
     }
   }

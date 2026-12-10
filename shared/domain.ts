@@ -260,6 +260,43 @@ export interface LeadInterest {
   visit?: NonNullable<CallInterest["visit"]> & { call_at?: number; recorded_at?: number };
 }
 
+export const ACTION_KINDS = [
+  { id: "callback", label: "Scheduled callback" },
+  { id: "send_brochure", label: "Brochure" },
+  { id: "send_location", label: "Location / roadmap" },
+  { id: "send_photos", label: "Photos / media" },
+  { id: "send_pricing", label: "Pricing / quote" },
+  { id: "site_visit", label: "Site visit" },
+  { id: "follow_up", label: "Follow-up" },
+  { id: "other", label: "Task" },
+] as const;
+export type ActionKind = (typeof ACTION_KINDS)[number]["id"];
+export const ACTION_KIND_IDS: readonly ActionKind[] = ACTION_KINDS.map((k) => k.id);
+export const isActionKind = (value: unknown): value is ActionKind => ACTION_KIND_IDS.includes(value as ActionKind);
+
+export type ActionStatus = "pending" | "done" | "dismissed";
+
+export interface CallActionDraft {
+  kind: ActionKind;
+  title: string;
+  details?: string;
+  due_at?: string;                                  // ISO 8601 timestamp with +05:30 when resolved
+  due_label?: string;                               // e.g. "In 20 min", "Sun 13 Dec, 10:00 am", "Send ASAP"
+  client_name?: string;
+  quote?: string;
+}
+
+export interface AgentAiOverview {
+  headline: string;
+  summary: string;
+  strengths: string[];
+  gaps: string[];
+  coaching: string[];
+  themes: string[];
+  hot_prospects?: string[];
+  generated_by?: "ai" | "heuristic";
+}
+
 export interface CallAnalysis {
   summary: string;
   key_points?: string[];                            // concrete prices, sizes, locations, questions, objections and dates mentioned
@@ -270,6 +307,7 @@ export interface CallAnalysis {
   interest?: CallInterest;
   next_call_at?: string;                            // ISO time suggested from the conversation
   next_step?: string;
+  actions?: CallActionDraft[];                      // concrete post-call reminders split into discrete items
   scores?: Partial<Record<Criterion, number>>;      // only when the project is out of learning mode
   evidence?: Partial<Record<Criterion, string>>;    // short quotes from the transcript
   wrong_facts?: { said: string; correct: string }[];

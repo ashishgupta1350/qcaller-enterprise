@@ -5,6 +5,7 @@ import { deleteFile, GeminiError, generateJson, MODELS, transcribe, uploadAudio,
 import { notify } from "../notify";
 import { getRecording, RECORDING_DAYS } from "../recordings";
 import { groundedStage, INTEREST_PROMPT, parseCallInterest, planAiFollowup } from "./interest";
+import { ACTIONS_PROMPT, parseCallActions, saveCallActions } from "./actions";
 import { leadEnrichment } from "./lead-enrichment";
 
 interface CallRow {
@@ -15,8 +16,9 @@ interface CallRow {
 
 export interface Line { sec: number; speaker: string; text: string } // "Rep" | "Customer", or the voice label (S1, S2) when the rep is unclear
 
-interface AnalysisReply extends Omit<CallAnalysis, "interest"> {
+interface AnalysisReply extends Omit<CallAnalysis, "interest" | "actions"> {
   interest?: unknown;
+  actions?: unknown;
   agreed_followup?: unknown;
   rep_speaker?: string;
   sales_call?: boolean;
@@ -93,6 +95,24 @@ export async function processCall(env: Env, callId: string): Promise<void> {
       .bind(newId("ev"), call.company_id, call.lead_id, JSON.stringify({ call_id: callId, summary: analysis.summary, score, suggested_stage: analysis.suggested_stage }), now, callId));
   }
   await env.DB.batch(statements);
+
+  if (salesCall && analysis.actions?.length) {
+    const rep = await env.DB.prepare("SELECT name FROM users WHERE id = ?").bind(call.user_id).first<{ name: string }>();
+    await saveCallActions(env, {
+      companyId: call.company_id,
+      callSource: "qcaller",
+      callId,
+      leadId: call.lead_id,
+      agentName: rep?.name || "Sales rep",
+      agentUserId: call.user_id,
+      leadName: lead?.name ?? null,
+      clientPhone: call.phone,
+      clientPhoneRaw: call.phone,
+      startedAt: call.started_at,
+      actions: analysis.actions,
+      now,
+    }).catch((err) => console.warn("saveCallActions failed", callId, (err as Error).message));
+  }
 
   if (score != null) {
     const settings = await env.DB.prepare("SELECT reps_see_scores FROM settings WHERE company_id = ?").bind(call.company_id).first<{ reps_see_scores: number }>();
@@ -175,6 +195,7 @@ export async function analyzeTranscript(env: Env, input: AnalyzeTranscriptInput)
 ${INTEREST_PROMPT}
 - agreed_followup: {kind: "callback" or "visit", at: ISO 8601 date and precise time with +05:30, customer_quote, rep_quote}. Omit unless both sides agreed to the same precise time. Use a verbatim transcript extract for each speaker.
 - next_step: one line
+${ACTIONS_PROMPT}
 ${learning
     ? `- learning_items: up to 15 items the company can learn from: {kind: "question"|"objection"|"fact"|"pitch", text, answer (what the rep replied), quality: "good"|"weak"|"wrong"}`
     : `- scores: {${CRITERIA.map((c) => `${c.id}: 1-10 (${c.label}: ${c.hint})`).join("; ")}}
@@ -208,6 +229,7 @@ ${learning
     interest,
     next_call_at: followup ? new Date(followup.at).toISOString() : undefined,
     next_step: reply.next_step,
+    actions: salesCall ? parseCallActions(reply.actions, startedAt) : [],
     ...(!scoring ? {} : {
       scores: Object.fromEntries(CRITERIA.map((c) => [c.id, clamp(reply.scores?.[c.id], 1, 10)]).filter(([, v]) => v != null)),
       evidence: reply.evidence,

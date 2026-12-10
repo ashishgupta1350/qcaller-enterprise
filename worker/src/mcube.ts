@@ -1,5 +1,6 @@
 import { normalizePhone } from "../../shared/domain";
 import { deleteFile, transcribe, uploadAudio } from "./ai/gemini";
+import { saveCallActions } from "./ai/actions";
 import { analyzeTranscript, loadCallContext } from "./ai/pipeline";
 import type { Env } from "./env";
 import { HttpError, newId, sha256, str } from "./http";
@@ -400,6 +401,7 @@ interface McubeCallRow {
   agent_name: string | null;
   group_name: string | null;
   customer_phone: string | null;
+  customer_phone_raw: string;
   started_at: number;
   duration_sec: number;
   recording_url: string | null;
@@ -487,6 +489,21 @@ export async function processMcubeCall(env: Env, id: string): Promise<void> {
     learning: learning && salesCall ? 1 : 0,
     error: null,
   });
+
+  if (salesCall && analysis.actions?.length) {
+    await saveCallActions(env, {
+      companyId: call.company_id,
+      callSource: "mcube",
+      callId: call.id,
+      leadId,
+      agentName: call.agent_name || "Unassigned",
+      leadName: lead?.name ?? null,
+      clientPhone: call.customer_phone,
+      clientPhoneRaw: call.customer_phone_raw,
+      startedAt: call.started_at,
+      actions: analysis.actions,
+    }).catch((err) => console.warn("saveCallActions failed", call.id, (err as Error).message));
+  }
 }
 
 async function verifyWebhookSecret(request: Request, url: URL, expectedSecret: string | undefined): Promise<void> {

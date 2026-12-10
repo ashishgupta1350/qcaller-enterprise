@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BarChart3, Building2, Home, LogOut, Menu, Phone, Settings as SettingsIcon, Users, UserRound } from "lucide-react";
+import { BarChart3, Building2, Home, ListChecks, LogOut, Menu, Phone, Settings as SettingsIcon, UserCheck, Users, UserRound } from "lucide-react";
 import { api, type Me } from "./api";
 import { AppCtx, type Ctx } from "./ui";
 import { Login } from "./pages/Login";
@@ -12,6 +12,8 @@ import { McubeCallDrawer } from "./pages/McubeCalls";
 import { Projects, ProjectPage } from "./pages/Projects";
 import { Team } from "./pages/Team";
 import { Reports } from "./pages/Reports";
+import { AgentSummary } from "./pages/AgentSummary";
+import { ActionTracker } from "./pages/ActionTracker";
 import { Settings } from "./pages/Settings";
 
 const useHash = () => {
@@ -74,6 +76,10 @@ export function App() {
     { h: "/", label: "Home", icon: Home },
     { h: "/leads", label: "Leads", icon: UserRound },
     { h: "/calls", label: "Calls", icon: Phone },
+    ...(ctx.isLeader ? [
+      { h: "/agents", label: "Agent summary", icon: UserCheck },
+      { h: "/actions", label: "Next steps", icon: ListChecks },
+    ] : []),
     { h: "/projects", label: "Projects", icon: Building2 },
     { h: "/reports", label: "Reports", icon: BarChart3 },
     ...(ctx.isOwner ? [{ h: "/team", label: "Team", icon: Users }, { h: "/settings", label: "Settings", icon: SettingsIcon }] : []),
@@ -114,6 +120,8 @@ export function App() {
             {path === "/leads" && <Leads />}
             {path === "/leads/import" && <Import />}
             {section === "/calls" && <Calls tab={path === "/calls/mcube" ? "mcube" : "qcaller"} />}
+            {section === "/agents" && ctx.isLeader && <AgentSummary />}
+            {section === "/actions" && ctx.isLeader && <ActionTracker />}
             {section === "/projects" && (projectMatch ? <ProjectPage id={projectMatch[1]} /> : <Projects />)}
             {section === "/team" && ctx.isOwner && <Team />}
             {section === "/reports" && <Reports />}

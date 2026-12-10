@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, PhoneCall, Plus, Upload } from "lucide-react";
+import { ChevronRight, ListChecks, PhoneCall, Plus, Upload, UserCheck } from "lucide-react";
 import { fmtMinutes, fmtTime, todayIst, type Dashboard as Dash, type Lead, type Report } from "../api";
 import { Empty, Loading, REASON, Score, StageChip, useApp, useLoad } from "../ui";
 import { AddLead } from "./Leads";
@@ -124,6 +124,29 @@ export function Dashboard() {
                   ))}
                 <button className="btn btn-plain sm" style={{ padding: 0, marginTop: 6 }} onClick={() => go(`/reports?day=${day}`)}>Open reports <ChevronRight size={16} /></button>
               </div>
+              {isLeader && (
+                <div className="card glass tint-blue">
+                  <h3>Sales intelligence</h3>
+                  <div className="stack" style={{ gap: 8 }}>
+                    <button className="item" style={{ padding: "8px 0" }} onClick={() => go("/agents")}>
+                      <div className="item-ic accent"><UserCheck size={18} /></div>
+                      <div className="item-text">
+                        <span className="item-title">Agent summary</span>
+                        <span className="item-sub">Daily / weekly / monthly completions & AI rep overview</span>
+                      </div>
+                      <ChevronRight className="item-chev" size={18} />
+                    </button>
+                    <button className="item" style={{ padding: "8px 0", borderBottom: 0 }} onClick={() => go("/actions")}>
+                      <div className="item-ic ai"><ListChecks size={18} /></div>
+                      <div className="item-text">
+                        <span className="item-title">Next steps</span>
+                        <span className="item-sub">Brochures, locations, photos & scheduled callbacks</span>
+                      </div>
+                      <ChevronRight className="item-chev" size={18} />
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="card glass">
                 <h3>Stages</h3>
                 <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>

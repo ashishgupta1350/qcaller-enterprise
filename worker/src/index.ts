@@ -6,6 +6,7 @@ import { enqueue, runDailyReports, runJobs } from "./jobs";
 import { handleDevice } from "./api/device";
 import { deleteCall, purgeDeletedRecordings } from "./api/call-deletion";
 import { createLeadFromMcubeCall, getMcubeCallRow, listMcubeCalls, mcubeCallView, retryMcubeCall, streamMcubeRecording, syncMcubeNow } from "./api/mcube";
+import { backfillActions, createManualAction, generateAgentOverview, getAgentsSummary, listActions, updateAction } from "./api/agents";
 import { handleMcubeWebhook, pollMcubeCalls } from "./mcube";
 import {
   addNote, assignMany, callView, createLead, getCall, importLeads, leadDetail, listCalls, listLeads, streamRecording, todayList, updateLead,
@@ -195,6 +196,16 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
   if (method === "GET" && path === "/api/reports") return json({ items: await reports(env, user, url) });
   if (method === "GET" && path === "/api/reports/activity") return json(await reportActivity(env, user, url.searchParams.get("day") || istDay(Date.now())));
   if (method === "POST" && path === "/api/reports/run") return json(await runReportsNow(env, user, str((await body(request)).day, 10)));
+
+  // Agent summary & Next steps (action tracker)
+  if (method === "GET" && path === "/api/agents/summary") return json(await getAgentsSummary(env, user, url));
+  if (method === "POST" && path === "/api/agents/overview") return json(await generateAgentOverview(env, user, await body(request)));
+  if (path === "/api/actions") {
+    if (method === "GET") return json(await listActions(env, user, url));
+    if (method === "POST") return json(await createManualAction(env, user, await body(request)), 201);
+  }
+  if (method === "POST" && path === "/api/actions/backfill") return json(await backfillActions(env, user, await body(request)));
+  if ((m = path.match(/^\/api\/actions\/([\w-]+)$/)) && method === "PUT") return json(await updateAction(env, user, m[1], await body(request)));
 
   throw new HttpError(404, "Not found.");
 }

@@ -1,7 +1,9 @@
 import { Fragment } from "react";
-import type { CallAnalysis } from "../../shared/domain";
+import { ACTION_KINDS, type CallAnalysis } from "../../shared/domain";
 import { InterestDetails } from "./LeadInterest";
 import { Score, StageChip, useApp } from "./ui";
+
+const ACTION_KIND_LABEL = Object.fromEntries(ACTION_KINDS.map((k) => [k.id, k.label]));
 
 export function CallAnalysisCards({
   analysis: a,
@@ -35,6 +37,20 @@ export function CallAnalysisCards({
           <p className="tiny muted" style={{ marginTop: 8 }}>Rubric scores and rep tips appear once a lead’s project has an active playbook (learning mode off).</p>
         ) : null}
         {a.next_step && <p className="small" style={{ marginTop: 8 }}><b>Next step:</b> {a.next_step}</p>}
+        {a.actions && a.actions.length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <b className="small">Extracted follow-up actions ({a.actions.length})</b>
+            <ul className="clean small" style={{ marginTop: 4 }}>
+              {a.actions.map((act, i) => (
+                <li key={i}>
+                  <span className="chip tone-info" style={{ marginRight: 6, padding: "2px 8px", fontSize: 11.5 }}>{ACTION_KIND_LABEL[act.kind] || act.kind}</span>
+                  <b>{act.title}</b>
+                  {act.due_label ? <span className="muted"> · {act.due_label}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {a.suggested_stage && <p className="small row" style={{ marginTop: 6, gap: 6 }}><b>Suggested stage:</b> <StageChip id={a.suggested_stage} /></p>}
         <InterestDetails interest={a.interest} />
       </div>
