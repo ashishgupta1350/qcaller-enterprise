@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  BellRing,
   CalendarCheck,
   CheckCircle2,
   Circle,
@@ -9,10 +10,13 @@ import {
   Image,
   IndianRupee,
   MapPin,
+  MessageSquareText,
+  Paperclip,
   PhoneOutgoing,
   Plus,
   RefreshCw,
   Search,
+  Send,
   Sparkles,
   UserCheck,
   X,
@@ -21,15 +25,31 @@ import { ACTION_KINDS, type ActionKind } from "../../../shared/domain";
 import { api, fmtDateTime, fmtDuration, type ActionsResponse, type CallActionItem } from "../api";
 import { Empty, Loading, Modal, useAction, useApp, useLoad } from "../ui";
 
-const KIND_META: Record<ActionKind, { label: string; tone: string; Icon: typeof PhoneOutgoing; doneLabel: string }> = {
-  callback: { label: "Scheduled callback", tone: "tone-accent", Icon: PhoneOutgoing, doneLabel: "Mark called" },
-  send_brochure: { label: "Brochure", tone: "tone-info", Icon: FileText, doneLabel: "Mark sent" },
-  send_location: { label: "Location / roadmap", tone: "tone-ai", Icon: MapPin, doneLabel: "Mark sent" },
-  send_photos: { label: "Photos / media", tone: "tone-info", Icon: Image, doneLabel: "Mark sent" },
-  send_pricing: { label: "Pricing / quote", tone: "tone-wait", Icon: IndianRupee, doneLabel: "Mark sent" },
-  site_visit: { label: "Site visit", tone: "tone-ok", Icon: CalendarCheck, doneLabel: "Mark done" },
-  follow_up: { label: "Follow-up", tone: "tone-neutral", Icon: Clock, doneLabel: "Mark done" },
-  other: { label: "Task", tone: "tone-neutral", Icon: Clock, doneLabel: "Mark done" },
+/** Crisp WhatsApp glyph matching Lucide icon sizing. */
+function WhatsAppIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ flex: "none" }}>
+      <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .14 5.35.14 11.92c0 2.1.55 4.15 1.59 5.96L0 24l6.29-1.65a11.86 11.86 0 0 0 5.77 1.47h.01c6.57 0 11.92-5.35 11.92-11.92 0-3.18-1.24-6.17-3.47-8.42ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.73.98 1-3.64-.24-.37a9.86 9.86 0 0 1-1.52-5.26c0-5.46 4.44-9.9 9.9-9.9 2.64 0 5.12 1.03 6.99 2.9a9.84 9.84 0 0 1 2.9 7c0 5.46-4.44 9.88-9.9 9.88Zm5.43-7.4c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.25-.46-2.39-1.47-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.22 3.08.15.2 2.1 3.21 5.09 4.5.71.31 1.27.49 1.7.63.72.23 1.37.2 1.88.12.57-.09 1.76-.72 2.01-1.42.25-.7.25-1.29.17-1.42-.07-.12-.27-.2-.57-.35Z" />
+    </svg>
+  );
+}
+
+type DemoMode = "whatsapp" | "schedule_call" | "remind";
+
+interface DemoPreviewState {
+  item: CallActionItem;
+  mode: DemoMode;
+}
+
+const KIND_META: Record<ActionKind, { label: string; tone: string; Icon: typeof PhoneOutgoing }> = {
+  callback: { label: "Scheduled callback", tone: "tone-accent", Icon: PhoneOutgoing },
+  send_brochure: { label: "Brochure", tone: "tone-info", Icon: FileText },
+  send_location: { label: "Location / roadmap", tone: "tone-ai", Icon: MapPin },
+  send_photos: { label: "Photos / media", tone: "tone-info", Icon: Image },
+  send_pricing: { label: "Pricing / quote", tone: "tone-wait", Icon: IndianRupee },
+  site_visit: { label: "Site visit", tone: "tone-ok", Icon: CalendarCheck },
+  follow_up: { label: "Follow-up", tone: "tone-neutral", Icon: Clock },
+  other: { label: "Task", tone: "tone-neutral", Icon: Clock },
 };
 
 const KIND_FILTERS: { id: string; label: string }[] = [
@@ -42,6 +62,47 @@ const KIND_FILTERS: { id: string; label: string }[] = [
   { id: "site_visit", label: "Site visit" },
   { id: "follow_up", label: "Follow-up" },
 ];
+
+const WHATSAPP_LABEL: Partial<Record<ActionKind, string>> = {
+  send_brochure: "Send brochure",
+  send_location: "Send location",
+  send_photos: "Send photos",
+  send_pricing: "Send pricing",
+};
+
+const WHATSAPP_ATTACHMENT: Partial<Record<ActionKind, string>> = {
+  send_brochure: "OneGroup_Project_Brochure.pdf · Demo attachment",
+  send_location: "Google Maps Location Pin & Route · Demo pin",
+  send_photos: "Site_Photos_and_Layout_Pack.zip (6 images) · Demo media",
+  send_pricing: "Payment_Plan_&_Rate_Sheet.pdf · Demo attachment",
+};
+
+function draftDemoMessage(item: CallActionItem, mode: DemoMode): string {
+  const who = item.client_name ? `${item.client_name} ji` : "Sir/Ma'am";
+  const detail = item.details || item.title;
+  if (mode === "whatsapp") {
+    if (item.kind === "send_brochure") {
+      return `Namaste ${who}, as discussed with ${item.agent_name} from One Group, sharing the project brochure & details (${detail}). Please reply here if you'd like to plan a site visit.`;
+    }
+    if (item.kind === "send_location") {
+      return `Namaste ${who}, sharing the exact Google Maps location pin & directions as discussed with ${item.agent_name} (${detail}).`;
+    }
+    if (item.kind === "send_photos") {
+      return `Namaste ${who}, sharing the latest site photos & layout details as requested (${detail}).`;
+    }
+    if (item.kind === "send_pricing") {
+      return `Namaste ${who}, sharing the price sheet & payment plan discussed with ${item.agent_name} (${detail}).`;
+    }
+  }
+  if (mode === "remind") {
+    const when = item.due_label ? ` (${item.due_label})` : "";
+    if (item.kind === "site_visit") {
+      return `Namaste ${who}, gentle reminder for your upcoming site visit${when} with ${item.agent_name} from One Group. Reply YES to confirm or let us know if you need the location pin.`;
+    }
+    return `Namaste ${who}, following up from One Group regarding our recent conversation: ${detail}${when}. Would you like a quick call or brochure on WhatsApp?`;
+  }
+  return `Auto-scheduled callback for ${item.agent_name} → ${item.client_name || "Customer"} (${item.client_phone || item.client_phone_masked}): ${item.title}`;
+}
 
 interface CallGroup {
   key: string;
@@ -72,7 +133,7 @@ export function ActionTracker() {
   const [status, setStatus] = useState<"pending" | "done" | "all">("pending");
   const [kind, setKind] = useState("");
   const [q, setQ] = useState("");
-  const [callbackPreview, setCallbackPreview] = useState<CallActionItem | null>(null);
+  const [demoPreview, setDemoPreview] = useState<DemoPreviewState | null>(null);
   const [adding, setAdding] = useState(false);
   const { busy: extracting, run: runExtract } = useAction();
   const { busy: updating, run: runUpdate } = useAction();
@@ -145,10 +206,10 @@ export function ActionTracker() {
     }
   };
 
-  const setItemStatus = async (item: CallActionItem, next: "pending" | "done" | "dismissed") => {
+  const setItemStatus = async (item: CallActionItem, next: "pending" | "done" | "dismissed", customToast?: string) => {
     const res = await runUpdate(
       () => api(`/api/actions/${item.id}`, { method: "PUT", body: { status: next } }),
-      next === "done" ? `Completed: ${item.title}` : next === "dismissed" ? "Dismissed action" : "Reopened action",
+      customToast ?? (next === "done" ? `Completed: ${item.title}` : next === "dismissed" ? "Dismissed action" : "Reopened action"),
     );
     if (res) reload();
   };
@@ -167,7 +228,7 @@ export function ActionTracker() {
         <div>
           <div className="eyebrow">Admin preview · Designed for rep dashboards & QCaller app</div>
           <h1 className="large-title">Next steps</h1>
-          <p className="subtitle">AI-extracted follow-up actions per agent — brochures, site locations, photos, callbacks and visits, grouped by client & call.</p>
+          <p className="subtitle">AI-extracted follow-up actions per agent — send brochures/locations on WhatsApp, schedule callbacks, and trigger reminders.</p>
         </div>
         <div className="actions">
           <button
@@ -328,6 +389,8 @@ export function ActionTracker() {
                         const Icon = meta.Icon;
                         const isDone = item.status === "done";
                         const isOverdue = item.status === "pending" && item.due_at != null && item.due_at < now;
+                        const waLabel = WHATSAPP_LABEL[item.kind];
+                        const isCallLike = item.kind === "callback" || /call ?back|call\b/i.test(item.title);
                         return (
                           <div key={item.id} className={`action-row${isDone ? " is-done" : ""}`}>
                             <button
@@ -358,24 +421,103 @@ export function ActionTracker() {
                             </div>
 
                             <div className="row action-btns">
-                              {item.kind === "callback" && !isDone && (
-                                <button
-                                  className="btn btn-primary sm"
-                                  onClick={() => setCallbackPreview(item)}
-                                  title="Dummy preview button for scheduled callback"
-                                >
-                                  <PhoneOutgoing size={14} /> Call back <span className="demo-tag">Demo</span>
-                                </button>
+                              {!isDone && waLabel && (
+                                <>
+                                  <button
+                                    className="btn btn-wa sm"
+                                    onClick={() => setDemoPreview({ item, mode: "whatsapp" })}
+                                    title="Demo: send directly on WhatsApp"
+                                  >
+                                    <WhatsAppIcon size={15} /> {waLabel} <span className="demo-tag">Demo</span>
+                                  </button>
+                                  <button
+                                    className="btn btn-glass sm"
+                                    onClick={() => setDemoPreview({ item, mode: "schedule_call" })}
+                                    title="Demo: schedule follow-up call"
+                                  >
+                                    <PhoneOutgoing size={14} /> Call
+                                  </button>
+                                </>
                               )}
-                              {item.kind !== "callback" && !isDone && (
-                                <button
-                                  className="btn btn-tint sm"
-                                  disabled={updating}
-                                  onClick={() => setItemStatus(item, "done")}
-                                >
-                                  {meta.doneLabel}
-                                </button>
+
+                              {!isDone && item.kind === "callback" && (
+                                <>
+                                  <button
+                                    className="btn btn-primary sm"
+                                    onClick={() => setDemoPreview({ item, mode: "schedule_call" })}
+                                    title="Demo: trigger or schedule callback"
+                                  >
+                                    <PhoneOutgoing size={14} /> Schedule call <span className="demo-tag">Demo</span>
+                                  </button>
+                                  <button
+                                    className="btn btn-glass sm"
+                                    onClick={() => setDemoPreview({ item, mode: "remind" })}
+                                    title="Demo: send reminder message"
+                                  >
+                                    <MessageSquareText size={14} /> Remind
+                                  </button>
+                                </>
                               )}
+
+                              {!isDone && item.kind === "site_visit" && (
+                                <>
+                                  <button
+                                    className="btn btn-ai sm"
+                                    onClick={() => setDemoPreview({ item, mode: "remind" })}
+                                    title="Demo: send site visit reminder via WhatsApp / SMS"
+                                  >
+                                    <BellRing size={14} /> Remind visit <span className="demo-tag dark">Demo</span>
+                                  </button>
+                                  <button
+                                    className="btn btn-primary sm"
+                                    onClick={() => setDemoPreview({ item, mode: "schedule_call" })}
+                                    title="Demo: schedule confirmation call"
+                                  >
+                                    <PhoneOutgoing size={14} /> Schedule call
+                                  </button>
+                                </>
+                              )}
+
+                              {!isDone && !waLabel && item.kind !== "callback" && item.kind !== "site_visit" && (
+                                <>
+                                  {isCallLike ? (
+                                    <>
+                                      <button
+                                        className="btn btn-primary sm"
+                                        onClick={() => setDemoPreview({ item, mode: "schedule_call" })}
+                                        title="Demo: schedule follow-up call"
+                                      >
+                                        <PhoneOutgoing size={14} /> Schedule call <span className="demo-tag">Demo</span>
+                                      </button>
+                                      <button
+                                        className="btn btn-ai sm"
+                                        onClick={() => setDemoPreview({ item, mode: "remind" })}
+                                        title="Demo: send follow-up reminder message"
+                                      >
+                                        <MessageSquareText size={14} /> Remind
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        className="btn btn-ai sm"
+                                        onClick={() => setDemoPreview({ item, mode: "remind" })}
+                                        title="Demo: send follow-up reminder message"
+                                      >
+                                        <MessageSquareText size={14} /> Remind <span className="demo-tag dark">Demo</span>
+                                      </button>
+                                      <button
+                                        className="btn btn-primary sm"
+                                        onClick={() => setDemoPreview({ item, mode: "schedule_call" })}
+                                        title="Demo: schedule callback"
+                                      >
+                                        <PhoneOutgoing size={14} /> Schedule call
+                                      </button>
+                                    </>
+                                  )}
+                                </>
+                              )}
+
                               {!isDone && (
                                 <button
                                   className="btn btn-plain sm"
@@ -405,42 +547,18 @@ export function ActionTracker() {
         </div>
       )}
 
-      {/* Dummy Scheduled Callback Preview Modal */}
-      {callbackPreview && (
-        <Modal title="Scheduled callback (Preview)" onClose={() => setCallbackPreview(null)}>
-          <div className="stack" style={{ gap: 12 }}>
-            <div className="note tone-info">
-              <b>Dummy callback trigger</b> — this preview shows what the sales rep will see when ported to their individual dashboard and the QCaller Android app (wired to QCaller dialer / MCube click-to-call).
-            </div>
-            <dl className="kvlist">
-              <dt>Sales agent</dt><dd><b>{callbackPreview.agent_name}</b></dd>
-              <dt>Client</dt><dd>{callbackPreview.client_name || "Customer"}</dd>
-              <dt>Phone number</dt><dd><b>{callbackPreview.client_phone || callbackPreview.client_phone_masked}</b></dd>
-              <dt>Schedule</dt>
-              <dd>
-                {callbackPreview.due_label || "As scheduled"}
-                {callbackPreview.due_at ? ` (${fmtDateTime(callbackPreview.due_at)})` : ""}
-              </dd>
-              <dt>Reminder</dt><dd>{callbackPreview.title}</dd>
-              {callbackPreview.details && <><dt>Details</dt><dd>{callbackPreview.details}</dd></>}
-              {callbackPreview.source_quote && <><dt>From call</dt><dd className="muted">“{callbackPreview.source_quote}”</dd></>}
-            </dl>
-          </div>
-          <div className="foot">
-            <button className="btn btn-glass sm" onClick={() => setCallbackPreview(null)}>Close</button>
-            <button
-              className="btn btn-primary sm"
-              disabled={updating}
-              onClick={async () => {
-                const item = callbackPreview;
-                setCallbackPreview(null);
-                await setItemStatus(item, "done");
-              }}
-            >
-              <PhoneOutgoing size={15} /> Simulate callback & mark done
-            </button>
-          </div>
-        </Modal>
+      {/* Interactive Capability Demo Modal (WhatsApp send / Schedule call / Remind) */}
+      {demoPreview && (
+        <DemoActionModal
+          preview={demoPreview}
+          busy={updating}
+          onClose={() => setDemoPreview(null)}
+          onSimulate={async (customToast) => {
+            const target = demoPreview.item;
+            setDemoPreview(null);
+            await setItemStatus(target, "done", customToast);
+          }}
+        />
       )}
 
       {/* Add Manual Action Modal */}
@@ -453,6 +571,119 @@ export function ActionTracker() {
         />
       )}
     </>
+  );
+}
+
+function DemoActionModal({
+  preview,
+  busy,
+  onClose,
+  onSimulate,
+}: {
+  preview: DemoPreviewState;
+  busy: boolean;
+  onClose: () => void;
+  onSimulate: (toastText: string) => Promise<void>;
+}) {
+  const { item, mode } = preview;
+  const phone = item.client_phone || item.client_phone_masked;
+  const [message, setMessage] = useState(() => draftDemoMessage(item, mode));
+  const [channel, setChannel] = useState<"whatsapp" | "sms" | "app">(mode === "whatsapp" ? "whatsapp" : "whatsapp");
+
+  const modalTitle =
+    mode === "whatsapp"
+      ? `${WHATSAPP_LABEL[item.kind] || "Send on WhatsApp"} (Demo)`
+      : mode === "schedule_call"
+        ? "Schedule callback (Demo)"
+        : item.kind === "site_visit"
+          ? "Send site visit reminder (Demo)"
+          : "Send follow-up reminder (Demo)";
+
+  const bannerText =
+    mode === "whatsapp"
+      ? "Capability preview — once WhatsApp Business API / QCaller mobile is linked, tapping this sends the pre-filled message and brochure/location attachment directly to the customer."
+      : mode === "schedule_call"
+        ? "Capability preview — once ported to each sales rep's dashboard & QCaller Android app, this schedules an exact-time callback alarm and triggers MCube click-to-call / QCaller dialer."
+        : "Capability preview — sends a pre-drafted follow-up message to the buyer (WhatsApp / SMS) or pushes a timed reminder notification to the sales rep's QCaller app.";
+
+  const attachment = mode === "whatsapp" ? WHATSAPP_ATTACHMENT[item.kind] : null;
+
+  const confirmToast =
+    mode === "whatsapp"
+      ? `Demo: Sent via WhatsApp to ${phone} & marked done`
+      : mode === "schedule_call"
+        ? `Demo: Callback scheduled for ${item.agent_name} → ${phone}`
+        : `Demo: ${channel === "whatsapp" ? "WhatsApp" : channel === "sms" ? "SMS" : "Rep app"} reminder sent for ${phone}`;
+
+  return (
+    <Modal title={modalTitle} onClose={onClose}>
+      <div className="stack" style={{ gap: 12 }}>
+        <div className={`note ${mode === "whatsapp" ? "tone-ok" : "tone-info"}`}>
+          <b>Demo mode</b> — {bannerText}
+        </div>
+
+        <dl className="kvlist">
+          <dt>Sales agent</dt><dd><b>{item.agent_name}</b></dd>
+          <dt>Client</dt><dd>{item.client_name || "Customer"}</dd>
+          <dt>Phone number</dt><dd><b>{phone}</b></dd>
+          <dt>Schedule</dt>
+          <dd>
+            {item.due_label || "As scheduled"}
+            {item.due_at ? ` (${fmtDateTime(item.due_at)})` : ""}
+          </dd>
+          <dt>Action</dt><dd>{item.title}</dd>
+          {item.source_quote && <><dt>From call</dt><dd className="muted">“{item.source_quote}”</dd></>}
+        </dl>
+
+        {mode === "remind" && (
+          <div className="field">
+            <label>Delivery channel (demo)</label>
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              <button type="button" className={`pill${channel === "whatsapp" ? " on" : ""}`} onClick={() => setChannel("whatsapp")}>
+                WhatsApp buyer
+              </button>
+              <button type="button" className={`pill${channel === "sms" ? " on" : ""}`} onClick={() => setChannel("sms")}>
+                SMS buyer
+              </button>
+              <button type="button" className={`pill${channel === "app" ? " on" : ""}`} onClick={() => setChannel("app")}>
+                Push to {item.agent_name}’s QCaller app
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(mode === "whatsapp" || mode === "remind") && (
+          <div className="field">
+            <label>{mode === "whatsapp" ? "WhatsApp message preview" : "Reminder message preview"}</label>
+            <textarea className="input" value={message} onChange={(e) => setMessage(e.target.value)} />
+          </div>
+        )}
+
+        {attachment && (
+          <div className="row demo-attachment">
+            <Paperclip size={15} />
+            <span className="small"><b>{attachment}</b></span>
+          </div>
+        )}
+      </div>
+
+      <div className="foot">
+        <button className="btn btn-glass sm" onClick={onClose}>Close</button>
+        {mode === "whatsapp" ? (
+          <button className="btn btn-wa sm" disabled={busy} onClick={() => onSimulate(confirmToast)}>
+            <WhatsAppIcon size={15} /> Simulate WhatsApp send & mark done
+          </button>
+        ) : mode === "schedule_call" ? (
+          <button className="btn btn-primary sm" disabled={busy} onClick={() => onSimulate(confirmToast)}>
+            <PhoneOutgoing size={15} /> Simulate scheduled call & mark done
+          </button>
+        ) : (
+          <button className="btn btn-ai sm" disabled={busy} onClick={() => onSimulate(confirmToast)}>
+            <Send size={15} /> Simulate reminder & mark done
+          </button>
+        )}
+      </div>
+    </Modal>
   );
 }
 
