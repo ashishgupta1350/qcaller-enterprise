@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { handleB2bLeadEventWebhook, handleInboundB2bEmail, runDailySalesSheetPipeline } from "../worker/src/api/sales-sheet";
+import { handleB2bLeadEventWebhook, handleInboundB2bEmail, handleSalesSheetTrigger, runDailySalesSheetPipeline } from "../worker/src/api/sales-sheet";
 import type { Env } from "../worker/src/env";
-import { locateSiteSections } from "../worker/src/sales-sheet/google-sheets";
+import { googleSheetsMode, isGoogleSheetsConfigured, locateSiteSections } from "../worker/src/sales-sheet/google-sheets";
 import {
   buildDailySalesRows,
   canonicalAgentName,
@@ -311,6 +311,48 @@ describe.skipIf(!sqlite)("B2BBricks XLSX parsing, email ingest, MCube merge, and
     const run = await runDailySalesSheetPipeline(env, "co_1", "2026-12-10", { syncSheet: false, sendWhatsApp: true });
     expect(run.whatsapp.sent).toBe(2);
     expect(run.whatsapp_text).toContain("📊 Sales Report | 10 Dec");
+    fetchMock.mockRestore();
+  });
+
+  it("syncs and reads back via Google Apps Script Web App bridge and drafts WhatsApp from live Sheet values", async () => {
+    const { DB } = createFixture();
+    const env = {
+      DB,
+      B2B_INGEST_SECRET: "bridge_sec",
+      GOOGLE_SHEETS_SPREADSHEET_ID: "sheet_123",
+      GOOGLE_SHEETS_WEBAPP_URL: "https://script.google.com/macros/s/demo/exec",
+    } as unknown as Env;
+
+    expect(isGoogleSheetsConfigured(env)).toBe(true);
+    expect(googleSheetsMode(env)).toBe("apps_script");
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body || "{}")) as { action: string; secret: string };
+      expect(payload.secret).toBe("bridge_sec");
+      if (payload.action === "sync") {
+        return new Response(JSON.stringify({ ok: true, spreadsheetId: "sheet_123", tabName: "Dec 2026", updated: 0, inserted: 7 }), { status: 200 });
+      }
+      // Simulate manager manually adjusting Amit Kumar's visits to 4 directly inside Google Sheets
+      return new Response(JSON.stringify({
+        ok: true,
+        matched: true,
+        rows: [
+          { day: "2026-12-10", dateDisplay: "10/12/2026", site: "Rohtak", salesperson: "Amit Kumar", shortName: "Amit", agentKey: "amit kumar", callsOutgoing: 12, callsIncoming: 3, qualified: 1, disqualified: 2, inProgress: 8, visits: 4 },
+        ],
+      }), { status: 200 });
+    });
+
+    const req = new Request("https://x/api/integrations/sales-sheet/run?secret=bridge_sec", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ day: "2026-12-10", sync_sheet: true, send_whatsapp: false }),
+    });
+    const out = await handleSalesSheetTrigger(env, req, new URL(req.url));
+    expect(out.sheet.synced).toBe(true);
+    expect(out.data_source).toBe("google_sheet");
+    expect(out.whatsapp_text).toContain("🏠🔥 SITE VISITS TODAY: 4 🔥");
+    expect(out.whatsapp_text).toContain("✅ Amit Kumar (Rohtak): 4");
+    expect(out.config.google_sheets_mode).toBe("apps_script");
     fetchMock.mockRestore();
   });
 });

@@ -7,7 +7,7 @@ import { handleDevice } from "./api/device";
 import { deleteCall, purgeDeletedRecordings } from "./api/call-deletion";
 import { createLeadFromMcubeCall, getMcubeCallRow, listMcubeCalls, mcubeCallView, retryMcubeCall, streamMcubeRecording, syncMcubeNow } from "./api/mcube";
 import { backfillActions, createManualAction, generateAgentOverview, getAgentsSummary, listActions, updateAction } from "./api/agents";
-import { getSalesSheetView, handleB2bLeadEventWebhook, handleB2bReportIngest, handleInboundB2bEmail, runScheduledSalesSheet, syncSalesSheetWeb, uploadB2bReportWeb } from "./api/sales-sheet";
+import { getSalesSheetView, handleB2bLeadEventWebhook, handleB2bReportIngest, handleInboundB2bEmail, handleSalesSheetTrigger, runScheduledSalesSheet, syncSalesSheetWeb, uploadB2bReportWeb } from "./api/sales-sheet";
 import { handleMcubeWebhook, pollMcubeCalls } from "./mcube";
 import {
   addNote, assignMany, callView, createLead, getCall, importLeads, leadDetail, listCalls, listLeads, streamRecording, todayList, updateLead,
@@ -40,6 +40,9 @@ export default {
       }
       if (path === "/api/integrations/b2bbricks/lead-event") {
         return json(await handleB2bLeadEventWebhook(env, request, url));
+      }
+      if (path === "/api/integrations/sales-sheet/run") {
+        return json(await handleSalesSheetTrigger(env, request, url));
       }
       return await handleWeb(env, request, path, url, ctx);
     } catch (error) {

@@ -39,8 +39,42 @@ export function parseServiceAccount(env: Env): ServiceAccountCreds | null {
   return null;
 }
 
+export function isAppsScriptBridgeConfigured(env: Env): boolean {
+  return !!env.GOOGLE_SHEETS_WEBAPP_URL?.trim();
+}
+
 export function isGoogleSheetsConfigured(env: Env): boolean {
-  return !!env.GOOGLE_SHEETS_SPREADSHEET_ID && !!parseServiceAccount(env);
+  return isAppsScriptBridgeConfigured(env) || (!!env.GOOGLE_SHEETS_SPREADSHEET_ID && !!parseServiceAccount(env));
+}
+
+export function googleSheetsMode(env: Env): "apps_script" | "service_account" | null {
+  if (isAppsScriptBridgeConfigured(env)) return "apps_script";
+  if (env.GOOGLE_SHEETS_SPREADSHEET_ID && parseServiceAccount(env)) return "service_account";
+  return null;
+}
+
+async function callAppsScriptBridge<T>(env: Env, payload: Record<string, unknown>): Promise<T> {
+  const url = env.GOOGLE_SHEETS_WEBAPP_URL?.trim();
+  if (!url) throw new Error("GOOGLE_SHEETS_WEBAPP_URL is not configured.");
+  const secret = (env.GOOGLE_SHEETS_WEBAPP_SECRET || env.B2B_INGEST_SECRET || "").trim();
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...payload, secret }),
+    redirect: "follow",
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  let data: (T & { ok?: boolean; error?: string }) | null = null;
+  try {
+    data = JSON.parse(text) as T & { ok?: boolean; error?: string };
+  } catch {
+    throw new Error(`Apps Script Web App returned non-JSON (${res.status}): ${text.slice(0, 220)}`);
+  }
+  if (!res.ok || data.ok === false) {
+    throw new Error(`Apps Script Web App failed (${res.status}): ${data.error || text.slice(0, 220)}`);
+  }
+  return data;
 }
 
 function base64Url(input: ArrayBuffer | Uint8Array | string): string {
@@ -325,10 +359,36 @@ export async function syncDailySalesSheet(
   day: string,
   rows: SalesReportRow[],
 ): Promise<{ spreadsheetId: string; tabName: string; updated: number; inserted: number }> {
+  if (isAppsScriptBridgeConfigured(env)) {
+    const tabName = sheetTabNameForDay(day);
+    const bannerTitle = sheetBannerTitleForDay(day);
+    const dateDisplay = formatDateDDMMYYYY(day);
+    const res = await callAppsScriptBridge<{
+      spreadsheetId?: string;
+      tabName?: string;
+      updated?: number;
+      inserted?: number;
+    }>(env, {
+      action: "sync",
+      day,
+      tabName,
+      bannerTitle,
+      dateDisplay,
+      siteConfigs: SITE_CONFIGS,
+      rows,
+    });
+    return {
+      spreadsheetId: res.spreadsheetId || env.GOOGLE_SHEETS_SPREADSHEET_ID || "",
+      tabName: res.tabName || tabName,
+      updated: Number(res.updated || 0),
+      inserted: Number(res.inserted || 0),
+    };
+  }
+
   const spreadsheetId = env.GOOGLE_SHEETS_SPREADSHEET_ID;
   const creds = parseServiceAccount(env);
   if (!spreadsheetId || !creds) {
-    throw new Error("Google Sheets is not configured (set GOOGLE_SHEETS_SPREADSHEET_ID and GOOGLE_SERVICE_ACCOUNT_JSON).");
+    throw new Error("Google Sheets is not configured (set GOOGLE_SHEETS_WEBAPP_URL or GOOGLE_SERVICE_ACCOUNT_JSON).");
   }
 
   const token = await getGoogleAccessToken(creds);
@@ -490,6 +550,33 @@ function toNum(v: string | undefined): number {
  * from the exact sheet data (preserving any manual manager adjustments made in Google Sheets!).
  */
 export async function readDayRowsFromSheet(env: Env, day: string): Promise<SalesReportRow[] | null> {
+  if (isAppsScriptBridgeConfigured(env)) {
+    const tabName = sheetTabNameForDay(day);
+    const dateDisplay = formatDateDDMMYYYY(day);
+    const res = await callAppsScriptBridge<{ matched?: boolean; rows?: SalesReportRow[] }>(env, {
+      action: "read",
+      day,
+      tabName,
+      dateDisplay,
+      siteConfigs: SITE_CONFIGS,
+    });
+    if (!res.matched || !Array.isArray(res.rows) || res.rows.length === 0) return null;
+    return res.rows.map((r) => ({
+      day,
+      dateDisplay,
+      site: r.site,
+      salesperson: r.salesperson,
+      shortName: r.shortName,
+      agentKey: r.agentKey,
+      callsOutgoing: toNum(String(r.callsOutgoing ?? 0)),
+      callsIncoming: toNum(String(r.callsIncoming ?? 0)),
+      qualified: toNum(String(r.qualified ?? 0)),
+      disqualified: toNum(String(r.disqualified ?? 0)),
+      inProgress: toNum(String(r.inProgress ?? 0)),
+      visits: toNum(String(r.visits ?? 0)),
+    }));
+  }
+
   const spreadsheetId = env.GOOGLE_SHEETS_SPREADSHEET_ID;
   const creds = parseServiceAccount(env);
   if (!spreadsheetId || !creds) return null;

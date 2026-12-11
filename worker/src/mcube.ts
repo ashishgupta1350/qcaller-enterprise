@@ -2,6 +2,7 @@ import { normalizePhone } from "../../shared/domain";
 import { deleteFile, transcribe, uploadAudio } from "./ai/gemini";
 import { saveCallActions } from "./ai/actions";
 import { analyzeTranscript, loadCallContext } from "./ai/pipeline";
+import { userForEmail } from "./auth";
 import type { Env } from "./env";
 import { HttpError, newId, sha256, str } from "./http";
 import { enqueue } from "./jobs";
@@ -275,7 +276,11 @@ export async function resolveMcubeCompanyId(env: Env): Promise<string | null> {
     return row?.id ?? null;
   }
   const row = await env.DB.prepare("SELECT id FROM companies ORDER BY created_at LIMIT 1").first<{ id: string }>();
-  return row?.id ?? null;
+  if (row?.id) return row.id;
+  const firstOwner = (env.OWNER_EMAIL || "").split(",").map((e) => e.trim()).find(Boolean);
+  if (!firstOwner) return null;
+  const owner = await userForEmail(env, firstOwner, undefined);
+  return owner.company_id;
 }
 
 export async function ingestMcubeCall(

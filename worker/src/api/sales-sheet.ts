@@ -6,6 +6,7 @@ import type { Env, User } from "../env";
 import { HttpError, newId, parseJson, sha256, str } from "../http";
 import { resolveMcubeCompanyId } from "../mcube";
 import {
+  googleSheetsMode,
   isGoogleSheetsConfigured,
   readDayRowsFromSheet,
   syncDailySalesSheet,
@@ -91,6 +92,7 @@ export function configStatus(env: Env) {
     mcube_api: !!env.MCUBE_API_TOKEN,
     b2b_ingest: !!env.B2B_INGEST_SECRET,
     google_sheets: isGoogleSheetsConfigured(env),
+    google_sheets_mode: googleSheetsMode(env),
     spreadsheet_id: env.GOOGLE_SHEETS_SPREADSHEET_ID || null,
     whatsapp: isWhatsAppConfigured(env),
     whatsapp_recipients_count: parseWhatsAppRecipients(env.WA_REPORT_RECIPIENTS).length,
@@ -418,6 +420,24 @@ export async function handleInboundB2bEmail(rawEmail: string, env: Env): Promise
     }
   }
   return { attachments: attachments.length, upserted };
+}
+
+/**
+ * POST /api/integrations/sales-sheet/run — Unattended trigger protected by B2B_INGEST_SECRET
+ * (lets Apps Script menu or automated verification trigger a Sheet sync / WhatsApp preview or send).
+ */
+export async function handleSalesSheetTrigger(env: Env, request: Request, url: URL) {
+  if (request.method !== "POST") throw new HttpError(405, "Method not allowed.");
+  await verifyB2bSecret(request, url, env.B2B_INGEST_SECRET);
+  const companyId = await resolveMcubeCompanyId(env);
+  if (!companyId) throw new HttpError(503, "No company initialized yet.");
+  const input = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const day = validDay(str(input.day, 16) || url.searchParams.get("day"));
+  const syncSheet = input.sync_sheet !== false;
+  const sendWhatsApp = !!input.send_whatsapp;
+  const recipients = Array.isArray(input.recipients) ? input.recipients.map(String) : undefined;
+  const result = await runDailySalesSheetPipeline(env, companyId, day, { syncSheet, sendWhatsApp, recipients });
+  return { ...result, config: configStatus(env) };
 }
 
 /** Scheduled 8:00 PM IST daily job: syncs Google Sheet, reads back from sheet, and sends Official WhatsApp report. */

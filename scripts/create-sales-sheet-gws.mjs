@@ -6,10 +6,13 @@
  * run 100% unattended on the server without needing your laptop.
  *
  * Usage (Windows PowerShell):
- *   cmd /c "gws auth login"
+ *   cmd /c "gws auth login -s sheets,drive"
  *   node scripts/create-sales-sheet-gws.mjs --month 2026-12 --share-with your-sa@project.iam.gserviceaccount.com
+ *   node scripts/create-sales-sheet-gws.mjs --share-only <spreadsheetId> --share-with your-sa@project.iam.gserviceaccount.com
  */
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 
 const args = process.argv.slice(2);
 const getArg = (flag, fallback) => {
@@ -17,8 +20,16 @@ const getArg = (flag, fallback) => {
   return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
 };
 
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Usage:");
+  console.log("  node scripts/create-sales-sheet-gws.mjs [--month YYYY-MM] [--title \"Sheet Title\"] [--share-with sa@project.iam.gserviceaccount.com]");
+  console.log("  node scripts/create-sales-sheet-gws.mjs --share-only <spreadsheetId> --share-with sa@project.iam.gserviceaccount.com");
+  process.exit(0);
+}
+
 const monthArg = getArg("--month", new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7));
 const shareWith = getArg("--share-with", "");
+const shareOnlyId = getArg("--share-only", "");
 const titleArg = getArg("--title", "One Group — Sales Team Daily Report");
 
 const [yearStr, monStr] = monthArg.split("-");
@@ -28,11 +39,41 @@ const MONTH_UPPER = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JU
 const tabName = `${MONTH_SHORT[monIdx]} ${yearStr}`;
 const bannerTitle = `SALES TEAM DAILY REPORT ${MONTH_UPPER[monIdx]} ${yearStr}`;
 
+function resolveGwsRunner() {
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || "";
+    const entry = path.join(appData, "npm", "node_modules", "@googleworkspace", "cli", "run.js");
+    if (existsSync(entry)) return { cmd: process.execPath, prefix: [entry] };
+    return { cmd: "cmd.exe", prefix: ["/c", "gws"] };
+  }
+  return { cmd: "gws", prefix: [] };
+}
+
 function gws(cliArgs) {
-  const out = execFileSync("cmd.exe", ["/c", "gws", ...cliArgs], { encoding: "utf8" });
+  const { cmd, prefix } = resolveGwsRunner();
+  const out = execFileSync(cmd, [...prefix, ...cliArgs], { encoding: "utf8" });
   const jsonStart = out.indexOf("{");
   if (jsonStart < 0) throw new Error(`Unexpected gws output:\n${out}`);
   return JSON.parse(out.slice(jsonStart));
+}
+
+function shareSpreadsheet(spreadsheetId, email) {
+  console.log(`Sharing sheet ${spreadsheetId} with Service Account: ${email}...`);
+  gws([
+    "drive", "permissions", "create",
+    "--params", JSON.stringify({ fileId: spreadsheetId, sendNotificationEmail: false }),
+    "--json", JSON.stringify({ type: "user", role: "writer", emailAddress: email }),
+  ]);
+  console.log("Shared successfully (writer access).");
+}
+
+if (shareOnlyId) {
+  if (!shareWith) {
+    console.error("Error: --share-only requires --share-with <service-account-email>");
+    process.exit(1);
+  }
+  shareSpreadsheet(shareOnlyId, shareWith);
+  process.exit(0);
 }
 
 function rgb(hex) {
@@ -112,12 +153,7 @@ gws([
 ]);
 
 if (shareWith) {
-  console.log(`Sharing sheet with Service Account: ${shareWith}...`);
-  gws([
-    "drive", "permissions", "create",
-    "--params", JSON.stringify({ fileId: spreadsheetId, sendNotificationEmail: false }),
-    "--json", JSON.stringify({ type: "user", role: "writer", emailAddress: shareWith }),
-  ]);
+  shareSpreadsheet(spreadsheetId, shareWith);
 }
 
 console.log("\nDone! Next step: set Wrangler secret GOOGLE_SHEETS_SPREADSHEET_ID to:", spreadsheetId);

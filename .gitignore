@@ -2,6 +2,10 @@ node_modules/
 dist/
 .wrangler/
 .dev.vars
+.dev.vars.*
 .env
+.env.*
+*service-account*.json
+*.sa.json
 *.log
 .DS_Store

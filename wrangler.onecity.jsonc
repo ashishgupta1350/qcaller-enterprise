@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Dedicated One Group (owner@example.com) Cloudflare deployment — separate from wrangler.jsonc (ashishgupta1350)
+  // and separate from sales-sheet-staging.
+  "name": "onecity-sales-report",
+  "account_id": "149bf5e083e10cce8bb8f240379206db",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "onecity-sales-report",
+      "database_id": "fda363d5-8831-414c-a768-ac1ac007fdcc",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "COMPANY_NAME": "One Group",
+    "OWNER_EMAIL": "owner@example.com,second-owner@example.com",
+    "GOOGLE_CLIENT_ID": "464298590376-3k968kp4lrlg1l2814la6ugttraju7ik.apps.googleusercontent.com"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "RECORDINGS",
+      "id": "997f42d8dfe24eee94c4f886a42062b4"
+    }
+  ],
+  // Every minute: MCube poll & AI jobs. 14:30 UTC = 20:00 IST: daily sales sheet + WhatsApp report.
+  "triggers": { "crons": ["* * * * *", "30 14 * * *"] },
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+  "observability": { "enabled": true }
+}
