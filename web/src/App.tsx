@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BarChart3, Building2, Home, ListChecks, LogOut, Menu, Phone, Settings as SettingsIcon, UserCheck, Users, UserRound } from "lucide-react";
+import { BarChart3, Building2, FileSpreadsheet, Home, ListChecks, LogOut, Menu, Phone, Settings as SettingsIcon, UserCheck, Users, UserRound } from "lucide-react";
 import { api, type Me } from "./api";
 import { AppCtx, type Ctx } from "./ui";
 import { Login } from "./pages/Login";
@@ -14,6 +14,7 @@ import { Team } from "./pages/Team";
 import { Reports } from "./pages/Reports";
 import { AgentSummary } from "./pages/AgentSummary";
 import { ActionTracker } from "./pages/ActionTracker";
+import { SalesSheet } from "./pages/SalesSheet";
 import { Settings } from "./pages/Settings";
 
 const useHash = () => {
@@ -79,6 +80,7 @@ export function App() {
     ...(ctx.isLeader ? [
       { h: "/agents", label: "Agent summary", icon: UserCheck },
       { h: "/actions", label: "Next steps", icon: ListChecks },
+      { h: "/sales-sheet", label: "Daily sheet", icon: FileSpreadsheet },
     ] : []),
     { h: "/projects", label: "Projects", icon: Building2 },
     { h: "/reports", label: "Reports", icon: BarChart3 },
@@ -122,6 +124,7 @@ export function App() {
             {section === "/calls" && <Calls tab={path === "/calls/mcube" ? "mcube" : "qcaller"} />}
             {section === "/agents" && ctx.isLeader && <AgentSummary />}
             {section === "/actions" && ctx.isLeader && <ActionTracker />}
+            {section === "/sales-sheet" && ctx.isLeader && <SalesSheet />}
             {section === "/projects" && (projectMatch ? <ProjectPage id={projectMatch[1]} /> : <Projects />)}
             {section === "/team" && ctx.isOwner && <Team />}
             {section === "/reports" && <Reports />}

@@ -7,6 +7,7 @@ import { handleDevice } from "./api/device";
 import { deleteCall, purgeDeletedRecordings } from "./api/call-deletion";
 import { createLeadFromMcubeCall, getMcubeCallRow, listMcubeCalls, mcubeCallView, retryMcubeCall, streamMcubeRecording, syncMcubeNow } from "./api/mcube";
 import { backfillActions, createManualAction, generateAgentOverview, getAgentsSummary, listActions, updateAction } from "./api/agents";
+import { getSalesSheetView, handleB2bLeadEventWebhook, handleB2bReportIngest, handleInboundB2bEmail, runScheduledSalesSheet, syncSalesSheetWeb, uploadB2bReportWeb } from "./api/sales-sheet";
 import { handleMcubeWebhook, pollMcubeCalls } from "./mcube";
 import {
   addNote, assignMany, callView, createLead, getCall, importLeads, leadDetail, listCalls, listLeads, streamRecording, todayList, updateLead,
@@ -34,6 +35,12 @@ export default {
         if (result.queued) kickJobs(env, ctx);
         return json(result);
       }
+      if (path === "/api/integrations/b2bbricks/report") {
+        return json(await handleB2bReportIngest(env, request, url));
+      }
+      if (path === "/api/integrations/b2bbricks/lead-event") {
+        return json(await handleB2bLeadEventWebhook(env, request, url));
+      }
       return await handleWeb(env, request, path, url, ctx);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
@@ -44,7 +51,10 @@ export default {
 
   async scheduled(event, env, ctx): Promise<void> {
     if (event.cron === "30 14 * * *") {
-      ctx.waitUntil(runDailyReports(env));
+      ctx.waitUntil((async () => {
+        await runDailyReports(env).catch((err) => console.warn("daily reports failed", (err as Error).message));
+        await runScheduledSalesSheet(env).catch((err) => console.warn("sales sheet cron failed", (err as Error).message));
+      })());
       return;
     }
     ctx.waitUntil((async () => {
@@ -52,6 +62,13 @@ export default {
       await runJobs(env, 13 * 60_000);
     })());
     ctx.waitUntil(purgeDeletedRecordings(env));
+  },
+
+  async email(message, env, ctx): Promise<void> {
+    ctx.waitUntil((async () => {
+      const raw = await new Response(message.raw).text();
+      await handleInboundB2bEmail(raw, env);
+    })().catch((err) => console.warn("inbound B2B email failed", (err as Error).message)));
   },
 } satisfies ExportedHandler<Env>;
 
@@ -206,6 +223,11 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
   }
   if (method === "POST" && path === "/api/actions/backfill") return json(await backfillActions(env, user, await body(request)));
   if ((m = path.match(/^\/api\/actions\/([\w-]+)$/)) && method === "PUT") return json(await updateAction(env, user, m[1], await body(request)));
+
+  // Daily Sales Sheet (MCube + B2BBricks -> Google Sheets -> Official Meta WhatsApp Cloud API)
+  if (method === "GET" && path === "/api/sales-sheet") return json(await getSalesSheetView(env, user, url));
+  if (method === "POST" && path === "/api/sales-sheet/b2b-upload") return json(await uploadB2bReportWeb(env, user, request, url));
+  if (method === "POST" && path === "/api/sales-sheet/sync") return json(await syncSalesSheetWeb(env, user, await body(request)));
 
   throw new HttpError(404, "Not found.");
 }

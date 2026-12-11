@@ -228,6 +228,55 @@ export interface ActionsResponse {
   unscanned_calls: number;
 }
 
+export type SiteName = "Mohali" | "Rohtak" | "Bahadurgarh" | "Gurugram";
+export interface SalesReportRow {
+  day: string;
+  dateDisplay: string;
+  site: SiteName;
+  salesperson: string;
+  shortName: string;
+  agentKey: string;
+  callsOutgoing: number;
+  callsIncoming: number;
+  qualified: number;
+  disqualified: number;
+  inProgress: number;
+  visits: number;
+}
+export interface SalesSheetResponse {
+  day: string;
+  tab_name: string;
+  banner_title: string;
+  site_configs: { site: SiteName; headerTitle: string; fillHex: string }[];
+  rows: SalesReportRow[];
+  totals: { callsOutgoing: number; callsIncoming: number; qualified: number; disqualified: number; inProgress: number; visits: number };
+  whatsapp_text: string;
+  data_source: "google_sheet" | "computed";
+  b2b_synced: boolean;
+  b2b_updated_at: number | null;
+  last_run: {
+    spreadsheet_id: string | null;
+    sheet_tab: string | null;
+    data_source: string;
+    sheet_synced_at: number | null;
+    sheet_error: string | null;
+    whatsapp_sent_at: number | null;
+    whatsapp_recipients: string | null;
+    whatsapp_error: string | null;
+    updated_at: number;
+  } | null;
+  config: {
+    mcube_webhook: boolean;
+    mcube_api: boolean;
+    b2b_ingest: boolean;
+    google_sheets: boolean;
+    spreadsheet_id: string | null;
+    whatsapp: boolean;
+    whatsapp_recipients_count: number;
+    whatsapp_template: string | null;
+  };
+}
+
 // ---------- formatting ----------
 const IST: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata" };
 export const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString("en-IN", { ...IST, hour: "numeric", minute: "2-digit" });

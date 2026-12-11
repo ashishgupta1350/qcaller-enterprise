@@ -287,6 +287,13 @@ ul.clean li { margin: 3px 0; }
 .demo-tag.dark { background: rgba(11, 107, 99, .14); color: var(--ai); }
 .demo-attachment { padding: 9px 12px; border-radius: 14px; background: rgba(31, 157, 85, .09); color: #146c3a; gap: 8px; }
 
+/* Daily sales sheet */
+.sheet-site-block { border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: rgba(255, 255, 255, .72); }
+.sheet-site-banner { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; font-size: 13.5px; font-weight: 800; letter-spacing: .04em; color: #0f1419; }
+.sheet-t th, .sheet-t td { padding: 8px 10px; font-size: 13.5px; }
+.sheet-num { width: 58px; padding: 4px 6px; border-radius: 8px; border: 1px solid rgba(60, 80, 100, .2); background: rgba(255, 255, 255, .9); text-align: center; font-weight: 700; font-size: 13.5px; }
+.wa-preview { margin: 0; padding: 14px; border-radius: 16px; background: rgba(255, 255, 255, .86); border: 1px solid rgba(31, 157, 85, .18); font: 13px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-x: auto; max-height: 440px; }
+
 @media (max-width: 900px) {
   .period-tabs, .status-tabs { width: 100%; min-width: 0; }
   .action-row { flex-wrap: wrap; }
