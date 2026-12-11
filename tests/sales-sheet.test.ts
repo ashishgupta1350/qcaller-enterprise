@@ -355,4 +355,13 @@ describe.skipIf(!sqlite)("B2BBricks XLSX parsing, email ingest, MCube merge, and
     expect(out.config.google_sheets_mode).toBe("apps_script");
     fetchMock.mockRestore();
   });
+
+  it("parses B2BBricks x:-prefixed OpenXML worksheets and includes Missed Calls Today", async () => {
+    const xml = `<?xml version="1.0" encoding="utf-8"?><x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData><x:row r="1"><x:c r="A1" t="str"><x:v>Name</x:v></x:c><x:c r="B1" t="str"><x:v>Incoming Calls Today</x:v></x:c><x:c r="C1" t="str"><x:v>Outgoing Calls Today</x:v></x:c><x:c r="D1" t="str"><x:v>Missed Calls Today</x:v></x:c><x:c r="E1" t="str"><x:v>Site Visits Today</x:v></x:c></x:row><x:row r="2"><x:c r="A2" t="str"><x:v>Devendra</x:v></x:c><x:c r="B2" t="str"><x:v>3</x:v></x:c><x:c r="C2" t="str"><x:v>8</x:v></x:c><x:c r="D2" t="str"><x:v>1</x:v></x:c><x:c r="E2" t="str"><x:v>0</x:v></x:c></x:row></x:sheetData></x:worksheet>`;
+    const buf = buildStoredZip({ "xl/worksheets/sheet1.xml": xml });
+    const parsed = await parseB2bBricksXlsx(buf, "2026-12-11");
+    expect(parsed.reportKind).toBe("employee_summary");
+    expect(parsed.metrics).toHaveLength(1);
+    expect(parsed.metrics[0]).toMatchObject({ agentName: "Devender", callsInB2b: 4, callsOutB2b: 8 });
+  });
 });

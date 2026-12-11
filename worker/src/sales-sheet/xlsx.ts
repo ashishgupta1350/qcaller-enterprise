@@ -79,9 +79,9 @@ async function unzipEntries(buffer: ArrayBuffer, wantedSuffixes: string[]): Prom
 function parseSharedStrings(xml: string | undefined): string[] {
   if (!xml) return [];
   const strings: string[] = [];
-  for (const si of xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) {
+  for (const si of xml.matchAll(/<(?:[\w-]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?si>/g)) {
     const parts: string[] = [];
-    for (const t of si[1]!.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)) {
+    for (const t of si[1]!.matchAll(/<(?:[\w-]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?t>/g)) {
       parts.push(decodeXmlEntities(t[1]!));
     }
     strings.push(parts.join(""));
@@ -89,7 +89,7 @@ function parseSharedStrings(xml: string | undefined): string[] {
   return strings;
 }
 
-/** Parses sheet1.xml into a 2D array of string values. */
+/** Parses sheet1.xml into a 2D array of string values (supports both default and x: prefixed OpenXML). */
 export async function parseXlsxRows(buffer: ArrayBuffer): Promise<string[][]> {
   const files = await unzipEntries(buffer, ["sharedStrings.xml", "sheet1.xml"]);
   const ss = parseSharedStrings(files["xl/sharedStrings.xml"]);
@@ -98,18 +98,18 @@ export async function parseXlsxRows(buffer: ArrayBuffer): Promise<string[][]> {
   const sheetXml = files[sheetKey]!;
 
   const rows: string[][] = [];
-  for (const rowMatch of sheetXml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+  for (const rowMatch of sheetXml.matchAll(/<(?:[\w-]+:)?row\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?row>/g)) {
     const row: string[] = [];
-    for (const cellMatch of rowMatch[1]!.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+    for (const cellMatch of rowMatch[1]!.matchAll(/<(?:[\w-]+:)?c\b([^>]*)>([\s\S]*?)<\/(?:[\w-]+:)?c>/g)) {
       const attrs = cellMatch[1]!;
       const inner = cellMatch[2]!;
       const ref = attrs.match(/\br="([A-Z]+\d+)"/i)?.[1];
       const type = attrs.match(/\bt="([^"]+)"/i)?.[1] || "";
       let value = "";
       if (type === "inlineStr") {
-        value = [...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((m) => decodeXmlEntities(m[1]!)).join("");
+        value = [...inner.matchAll(/<(?:[\w-]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?t>/g)].map((m) => decodeXmlEntities(m[1]!)).join("");
       } else {
-        const raw = inner.match(/<v\b[^>]*>([\s\S]*?)<\/v>/)?.[1] ?? "";
+        const raw = inner.match(/<(?:[\w-]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?v>/)?.[1] ?? "";
         value = type === "s" ? (ss[Number(raw)] ?? raw) : decodeXmlEntities(raw);
       }
       const colIdx = ref ? colIndexFromRef(ref) : row.length;
@@ -186,13 +186,16 @@ export async function parseB2bBricksXlsx(buffer: ArrayBuffer, targetDay: string)
     return -1;
   };
 
-  // 1. DAILY CRM PRODUCTIVITY REPORT
+  // 1. DAILY CRM PRODUCTIVITY REPORT (or combined custom daily report)
   if (col("INPROGRESS") >= 0 && col("QUALIFIED") >= 0 && col("DISQUALIFIED") >= 0) {
     const iName = col("NAME", "EMPLOYEE", "EXECUTIVE");
     const iInProg = col("INPROGRESS");
     const iQual = col("QUALIFIED");
     const iDisq = col("DISQUALIFIED");
     const iVisits = col("SITEVISITS", "SITE VISITS TODAY");
+    const iIn = col("INCOMING CALLS TODAY", "INCOMING CALLS");
+    const iOut = col("OUTGOING CALLS TODAY", "OUTGOING CALLS");
+    const iMissed = col("MISSED CALLS TODAY", "MISSED CALLS");
     const metrics: ParsedB2bMetric[] = [];
     for (const r of rows.slice(1)) {
       const canonical = canonicalAgentName(r[iName]);
@@ -204,6 +207,8 @@ export async function parseB2bBricksXlsx(buffer: ArrayBuffer, targetDay: string)
         disqualified: toInt(r[iDisq]),
         inProgress: toInt(r[iInProg]),
         ...(iVisits >= 0 ? { visits: toInt(r[iVisits]) } : {}),
+        ...(iIn >= 0 ? { callsInB2b: toInt(r[iIn]) + (iMissed >= 0 ? toInt(r[iMissed]) : 0) } : {}),
+        ...(iOut >= 0 ? { callsOutB2b: toInt(r[iOut]) } : {}),
       });
     }
     return { reportKind: "crm_productivity", day: targetDay, metrics, rowsParsed: rows.length - 1 };
@@ -244,6 +249,7 @@ export async function parseB2bBricksXlsx(buffer: ArrayBuffer, targetDay: string)
     const iName = col("NAME", "EXECUTIVE");
     const iIn = col("INCOMING CALLS TODAY", "INCOMING CALLS");
     const iOut = col("OUTGOING CALLS TODAY", "OUTGOING CALLS");
+    const iMissed = col("MISSED CALLS TODAY", "MISSED CALLS");
     const iVisits = col("SITE VISITS TODAY");
     const metrics: ParsedB2bMetric[] = [];
     for (const r of rows.slice(1)) {
@@ -252,7 +258,7 @@ export async function parseB2bBricksXlsx(buffer: ArrayBuffer, targetDay: string)
       metrics.push({
         agentName: canonical,
         site: primarySiteForAgent(canonical),
-        callsInB2b: toInt(r[iIn]),
+        callsInB2b: toInt(r[iIn]) + (iMissed >= 0 ? toInt(r[iMissed]) : 0),
         callsOutB2b: toInt(r[iOut]),
         ...(iVisits >= 0 ? { visits: toInt(r[iVisits]) } : {}),
       });

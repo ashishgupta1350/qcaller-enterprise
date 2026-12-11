@@ -239,7 +239,7 @@ export async function buildDailySalesRows(
       project_name: string | null;
     }>(),
     env.DB.prepare(
-      "SELECT agent_key, site, qualified, disqualified, in_progress, visits, updated_at FROM b2b_daily_metrics WHERE company_id = ? AND day = ?",
+      "SELECT agent_key, site, qualified, disqualified, in_progress, visits, calls_out_b2b, calls_in_b2b, updated_at FROM b2b_daily_metrics WHERE company_id = ? AND day = ?",
     ).bind(companyId, day).all<{
       agent_key: string;
       site: SiteName;
@@ -247,6 +247,8 @@ export async function buildDailySalesRows(
       disqualified: number;
       in_progress: number;
       visits: number;
+      calls_out_b2b: number;
+      calls_in_b2b: number;
       updated_at: number;
     }>(),
   ]);
@@ -306,7 +308,9 @@ export async function buildDailySalesRows(
     else row.callsIncoming++;
   }
 
-  // 2. Overlay B2BBricks outcomes (Qualified, Disqualified, In Progress, Visits).
+  // 2. Overlay B2BBricks outcomes (Qualified, Disqualified, In Progress, Visits),
+  //    and fall back to B2BBricks call counts only when no MCube rows exist yet for this day.
+  const useB2bCallFallback = mcubeCalls.results.length === 0;
   let b2bUpdatedAt: number | null = null;
   for (const b of b2bRows.results) {
     if (b2bUpdatedAt == null || b.updated_at > b2bUpdatedAt) b2bUpdatedAt = b.updated_at;
@@ -316,6 +320,10 @@ export async function buildDailySalesRows(
     row.disqualified = b.disqualified;
     row.inProgress = b.in_progress;
     row.visits = b.visits;
+    if (useB2bCallFallback) {
+      row.callsOutgoing = b.calls_out_b2b || 0;
+      row.callsIncoming = b.calls_in_b2b || 0;
+    }
   }
 
   return {
