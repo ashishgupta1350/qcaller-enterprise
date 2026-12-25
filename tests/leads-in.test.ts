@@ -9,7 +9,8 @@ import { generateJson } from "../worker/src/ai/gemini";
 import type { Env, User } from "../worker/src/env";
 import { sha256 } from "../worker/src/http";
 import { charts } from "../worker/src/api/charts";
-import { istDay } from "../shared/domain";
+import { istDay, noAnswerFollowUp, NO_ANSWER_REASON, startOfIstDay } from "../shared/domain";
+import { leadView } from "../worker/src/api/leads";
 
 vi.mock("../worker/src/ai/gemini", async (original) => ({ ...(await original<object>()), generateJson: vi.fn() }));
 
@@ -57,6 +58,7 @@ describe("reading a row from Meta's sheet", () => {
     })).toEqual({
       externalId: "l:123", name: "Asha Verma", phone: "+919812345210", email: "a@example.com", source: "Meta ad (Instagram)",
       notes: "What is your monthly budget?: ₹20,000 - ₹50,000\nAd: Dec / Clinic video", createdAt: Date.parse("2026-12-22T04:30:00Z"),
+      formName: "Form",
     });
   });
 });
@@ -109,6 +111,18 @@ describe.skipIf(!sqlite)("leads and chats in the CRM", () => {
     expect(await send([{ ...row, id: "l:3" }])).toEqual({ created: 0, repeated: 1, already: 0, skipped: 0 });
     expect(db.prepare("SELECT name, stage, assigned_to, source FROM leads").all()).toEqual([{ name: "Asha", stage: "new", assigned_to: user.id, source: "Meta ad (Facebook)" }]);
     expect(db.prepare("SELECT title FROM notifications ORDER BY rowid").all().map((n: { title: string }) => n.title)).toEqual(["New lead from your ad", "A lead enquired again"]);
+  });
+
+  it("keeps the form a lead came from, the latest one for a repeat enquiry", async () => {
+    await send([{ id: "l:1", full_name: "Asha", phone_number: "p:+919812345210", form_name: "Invert | App Development" }]);
+    expect(db.prepare("SELECT form_name FROM leads").get().form_name).toBe("Invert | App Development");
+    await send([{ id: "l:2", full_name: "Asha", phone_number: "p:+919812345210", form_name: "Invert | Performance Marketing" }]);
+    expect(db.prepare("SELECT form_name FROM leads").get().form_name).toBe("Invert | Performance Marketing");
+  });
+
+  it("shows reps the full number", () => {
+    const row = { id: "ld", company_id: "co", phone: "+919812345210", name: "Asha", archived_at: null } as unknown as Parameters<typeof leadView>[0];
+    expect(leadView(row, { ...user, role: "rep" })).toMatchObject({ phone: "+919812345210" });
   });
 
   it("refuses a wrong secret and does nothing", async () => {
@@ -230,5 +244,24 @@ describe.skipIf(!sqlite)("leads and chats in the CRM", () => {
     db.prepare("DELETE FROM lead_events WHERE kind = 'followup'").run();
     await device("POST", "/calls", { ...call, id: "c-2-2" });
     expect((await device("GET", `/leads/${lead.id}`)).lead.next_call_at).toBeNull();
+  });
+
+  it("books the next try by itself when a lead doesn't answer, but keeps a later follow-up", async () => {
+    const { lead } = await device("POST", "/leads", { name: "Asha", phone: "9812345210" });
+    const missed = { id: "c-3-3", phone: "9812345210", direction: "out", started_at: now - 120_000, duration_sec: 0, answered: false };
+    await device("POST", "/calls", missed);
+    let detail = await device("GET", `/leads/${lead.id}`);
+    expect(detail.lead).toMatchObject({ next_call_at: now - 120_000 + 3_600_000, next_call_reason: NO_ANSWER_REASON, attempts: 1 });
+    expect(detail.events.some((e: { kind: string }) => e.kind === "followup")).toBe(true);
+    // A follow-up the owner set for later stays.
+    await device("POST", `/leads/${lead.id}/followup`, { at: now + 2 * 86_400_000 });
+    await device("POST", "/calls", { ...missed, id: "c-4-4", started_at: now - 60_000 });
+    expect((await device("GET", `/leads/${lead.id}`)).lead.next_call_at).toBe(now + 2 * 86_400_000);
+    // From the fourth try on, the next morning at 10.
+    db.prepare("UPDATE leads SET attempts = 3, next_call_at = NULL").run();
+    await device("POST", "/calls", { ...missed, id: "c-5-5", started_at: now - 30_000 });
+    detail = await device("GET", `/leads/${lead.id}`);
+    expect(detail.lead.next_call_at).toBe(noAnswerFollowUp(4, now - 30_000));
+    expect(detail.lead.next_call_at).toBe(startOfIstDay(now - 30_000) + 34 * 3_600_000);
   });
 });

@@ -3,6 +3,7 @@ import { PhoneIncoming, PhoneOutgoing } from "lucide-react";
 import { api, fmtDateTime, fmtDuration, fromLocalInput, toLocalInput, type LeadDetail, type Member, type Project } from "../api";
 import { CallStatus, Drawer, Field, Loading, Modal, PhoneInput, Score, StageChip, useAction, useApp, useLoad } from "../ui";
 import { InterestDetails } from "../LeadInterest";
+import { formTag } from "../../../shared/domain";
 import { CallAnalysisCards } from "../CallAnalysisCards";
 
 const EVENT_TEXT: Record<string, (d: Record<string, unknown>, label: (id: string) => string) => string> = {
@@ -45,6 +46,7 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
     <Drawer onClose={onClose}>
       <div className="eyebrow">{lead.project_name || "No project"} · {lead.source}</div>
       <h1 className="large-title">{lead.name}</h1>
+      {formTag(lead.form_name) && <span className="chip tone-neutral form-tag" title={lead.form_name ?? undefined}>{formTag(lead.form_name)}</span>}
       <div className="row" style={{ margin: "4px 0 14px", flexWrap: "wrap" }}>
         <StageChip id={lead.stage} />
         {lead.phone ? <a href={`tel:${lead.phone}`} className="small">{lead.phone}</a> : <span className="small muted">{lead.phone_masked}</span>}

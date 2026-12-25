@@ -15,7 +15,11 @@ const HIDDEN = /^(id|created_time|ad_id|adset_id|campaign_id|form_id|is_organic|
 const NAME = /^(full_name|name|your_name|first_name|last_name)$/;
 const PHONE = /^(phone_number|phone|mobile|mobile_number|contact_number|whatsapp_number|whatsapp|your_phone_number|work_phone_number)$/;
 
-export interface IntakeLead { externalId: string | null; name: string; phone: string | null; email: string | null; source: string; notes: string | null; createdAt: number | null }
+export interface IntakeLead {
+  externalId: string | null; name: string; phone: string | null; email: string | null; source: string; notes: string | null; createdAt: number | null;
+  /** The Meta lead form's name, e.g. "Invert | App Development". */
+  formName: string | null;
+}
 
 /** Turns one sheet row (header → value) into a lead. The form's own questions become notes. */
 export function readSheetRow(row: SheetRow): IntakeLead {
@@ -35,6 +39,7 @@ export function readSheetRow(row: SheetRow): IntakeLead {
     externalId: get("id"), name: name.slice(0, 120) || "Meta lead", phone, email: get("email"),
     source: platform ? `Meta ad (${platform})` : "Meta ad", notes: notes.slice(0, 4000) || null,
     createdAt: Date.parse(get("created_time") ?? "") || null, // when the form was sent, not when it reached the CRM
+    formName: get("form_name")?.slice(0, 120) ?? null,
   };
 }
 
@@ -80,9 +85,9 @@ export async function addIntakeLeads(env: Env, leads: (IntakeLead & { raw?: unkn
     const now = Date.now();
     const id = newId("ld");
     const inserted = await env.DB.prepare(
-      `INSERT OR IGNORE INTO leads (id, company_id, name, phone, email, source, stage, assigned_to, notes, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?)`,
-    ).bind(id, owner.company_id, lead.name, lead.phone, lead.email, lead.source, owner.id, lead.notes, owner.id, Math.min(lead.createdAt ?? now, now), now).run();
+      `INSERT OR IGNORE INTO leads (id, company_id, name, phone, email, source, form_name, stage, assigned_to, notes, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?)`,
+    ).bind(id, owner.company_id, lead.name, lead.phone, lead.email, lead.source, lead.formName, owner.id, lead.notes, owner.id, Math.min(lead.createdAt ?? now, now), now).run();
     const saved = await env.DB.prepare("SELECT id, company_id, name, assigned_to FROM leads WHERE company_id = ? AND phone = ?")
       .bind(owner.company_id, lead.phone).first<{ id: string; company_id: string; name: string; assigned_to: string | null }>();
     if (!saved) throw new HttpError(500, "Could not save a lead.");
@@ -93,7 +98,8 @@ export async function addIntakeLeads(env: Env, leads: (IntakeLead & { raw?: unkn
     if (isNew) result.created++; else {
       result.repeated++;
       // Someone who asks again is worth seeing again, so an archived lead comes back.
-      await env.DB.prepare("UPDATE leads SET updated_at = ?, archived_at = NULL WHERE id = ?").bind(now, saved.id).run();
+      // The tag shows the form they used most recently.
+      await env.DB.prepare("UPDATE leads SET updated_at = ?, archived_at = NULL, form_name = COALESCE(?, form_name) WHERE id = ?").bind(now, lead.formName, saved.id).run();
     }
     await addEvent(env, saved, null, isNew ? "created" : "enquiry", isNew ? { source: lead.source } : { source: lead.source, notes: lead.notes });
     await notify(env, owner.company_id, saved.assigned_to ?? owner.id, "lead_assigned", isNew ? "New lead from your ad" : "A lead enquired again",

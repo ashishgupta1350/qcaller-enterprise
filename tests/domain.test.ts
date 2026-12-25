@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkImport, endOfIstDay, guessColumns, istDay, maskPhone, normalizePhone, overallScore, parseCsv,
-  numberKey, priorityScore, todayReason, uploadDecision, type PriorityLead,
+  checkImport, endOfIstDay, formTag, guessColumns, istDay, maskPhone, noAnswerFollowUp, normalizePhone, overallScore, parseCsv,
+  numberKey, startOfIstDay, priorityScore, todayReason, uploadDecision, type PriorityLead,
 } from "../shared/domain";
 
 const HOUR = 3_600_000;
@@ -25,6 +25,24 @@ describe("phones", () => {
   });
   it("keeps foreign numbers", () => expect(normalizePhone("+1 415 555 0100")).toBe("+14155550100"));
   it("masks all but the first two and last three digits", () => expect(maskPhone("+919876543210")).toBe("98XXXXX210"));
+});
+
+describe("lead form tags", () => {
+  it("keeps the part after the last bar", () => {
+    expect(formTag("Invert | App Development")).toBe("App Development");
+    expect(formTag("Delhi NCR Ads Callback")).toBe("Delhi NCR Ads Callback");
+    expect(formTag("  ")).toBeNull();
+    expect(formTag(null)).toBeNull();
+  });
+});
+
+describe("follow-up after no answer", () => {
+  it("tries again in an hour three times, then the next morning at 10, then stops", () => {
+    expect(noAnswerFollowUp(1, now)).toBe(now + HOUR);
+    expect(noAnswerFollowUp(3, now)).toBe(now + HOUR);
+    expect(noAnswerFollowUp(4, now)).toBe(startOfIstDay(now) + 34 * HOUR);
+    expect(noAnswerFollowUp(6, now)).toBeNull();
+  });
 });
 
 describe("upload policy", () => {

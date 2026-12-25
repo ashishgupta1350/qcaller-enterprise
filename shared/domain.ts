@@ -60,6 +60,12 @@ export function normalizePhone(input: string | null | undefined): string | null 
   return digits.length === 10 && /^[6-9]/.test(digits) ? "+91" + digits : null;
 }
 
+/** Short tag for a Meta lead form: "Invert | App Development" becomes "App Development". */
+export function formTag(formName: string | null | undefined): string | null {
+  const tag = formName?.split("|").map((part) => part.trim()).filter(Boolean).pop();
+  return tag ? tag.slice(0, 40) : null;
+}
+
 /** What a rep sees instead of the number: 98XXXXX210. */
 export function maskPhone(e164: string): string {
   const national = e164.startsWith("+91") ? e164.slice(3) : e164.replace(/^\+/, "");
@@ -118,6 +124,20 @@ export const MAX_RETRIES = 6;
 /** Minimum gap before retrying an unanswered lead: 2 h for the first three tries, then next day. */
 export function retryGapMs(attempts: number): number {
   return attempts < 3 ? 2 * 3_600_000 : 20 * 3_600_000;
+}
+
+/** Reason saved with the follow-up set by itself after an unanswered call. */
+export const NO_ANSWER_REASON = "No answer, try again";
+
+/**
+ * When to call again after an unanswered call, set by itself: 1 hour later for the first three tries, then 10 AM IST the
+ * next morning, and no more after MAX_RETRIES. [attempts] counts this call.
+ */
+export function noAnswerFollowUp(attempts: number, endedAt: number): number | null {
+  if (attempts >= MAX_RETRIES) return null;
+  if (attempts <= 3) return endedAt + 3_600_000;
+  const tenToday = startOfIstDay(endedAt) + 10 * 3_600_000;
+  return tenToday + 86_400_000;
 }
 
 /** Why a lead belongs on today's list, or null. */

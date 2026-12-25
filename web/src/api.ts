@@ -28,6 +28,7 @@ export interface Lead {
   source: string; stage: string; lost_reason: string | null; assigned_to: string | null; rep_name: string | null; budget: string | null;
   configuration: string | null; purpose: string | null; notes: string | null; next_call_at: number | null; next_call_reason: string | null;
   attempts: number; last_call_at: number | null; buyer_potential: number | null; created_at: number; updated_at: number;
+  form_name?: string | null;
   interest?: LeadInterest;
   reason?: "new" | "followup" | "retry"; priority?: number;
 }

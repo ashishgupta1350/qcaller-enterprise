@@ -23,8 +23,9 @@ const graphLead = (id: string, phone = "+919812345210", created = "2026-12-23T05
 it("reads a lead from Meta like a row of Meta's sheet", () => {
   expect(readGraphLead(graphLead("7"))).toEqual({
     externalId: "l:7", name: "Asha", phone: "+919812345210", email: null, source: "Meta ad (Instagram)", notes: "which city?: Delhi, Noida\nAd: Dec / Video",
-    createdAt: Date.parse("2026-12-23T05:00:00Z"),
+    createdAt: Date.parse("2026-12-23T05:00:00Z"), formName: null,
   });
+  expect(readGraphLead(graphLead("7"), "Invert | App Development").formName).toBe("Invert | App Development");
 });
 
 describe.skipIf(!sqlite)("leads straight from Meta", () => {
@@ -87,6 +88,12 @@ describe.skipIf(!sqlite)("leads straight from Meta", () => {
     expect(db.prepare("SELECT title FROM notifications").all()).toHaveLength(1);
   });
 
+  it("keeps the name of the form a webhook lead came from", async () => {
+    answer = (url) => ({ body: url.includes("/99?") ? { name: "Invert | App Development" } : { ...graphLead("7"), form_id: "99" } });
+    await post(event("7"));
+    expect(db.prepare("SELECT form_name FROM leads").get().form_name).toBe("Invert | App Development");
+  });
+
   it("refuses forged events and ignores other Pages", async () => {
     answer = () => ({ body: graphLead("7") });
     await expect(post(event("7"), "forged")).rejects.toMatchObject({ status: 401 });
@@ -110,6 +117,19 @@ describe.skipIf(!sqlite)("leads straight from Meta", () => {
     expect(db.prepare("SELECT id FROM notifications").all()).toHaveLength(2);
     // The lead's age counts from when the form was sent.
     expect(db.prepare("SELECT created_at FROM leads LIMIT 1").get().created_at).toBe(Date.parse(graphLead("7").created_time));
+  });
+
+  it("tags leads with their form, including leads that came before forms were tracked", async () => {
+    await addIntakeLeads(env, [readGraphLead(graphLead("7"))]);
+    answer = () => ({ body: { data: [
+      { id: "f1", name: "Invert | Performance Marketing", leads: { data: [graphLead("7")] } },
+      { id: "f2", name: "Invert | App Development", leads: { data: [graphLead("9", "+919812345212")] } },
+    ] } });
+    await catchUpMetaLeads(env);
+    expect(db.prepare("SELECT phone, form_name FROM leads ORDER BY phone").all()).toEqual([
+      { phone: "+919812345210", form_name: "Invert | Performance Marketing" },
+      { phone: "+919812345212", form_name: "Invert | App Development" },
+    ]);
   });
 
   it("tells the owner once a day when Meta refuses access", async () => {

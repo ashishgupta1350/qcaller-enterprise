@@ -1,5 +1,5 @@
 // API for paired QCaller phones. Contract: docs/device-api.md.
-import { normalizePhone, maskPhone, numberKey, istDay } from "../../../shared/domain";
+import { CLOSED_STAGES, NO_ANSWER_REASON, normalizePhone, maskPhone, noAnswerFollowUp, numberKey, istDay, type StageId } from "../../../shared/domain";
 import type { Env, User } from "../env";
 import { HttpError, body, json, str } from "../http";
 import { claimPairCode, deviceUser } from "../auth";
@@ -71,7 +71,7 @@ export async function handleDevice(env: Env, request: Request, path: string, url
       .bind(user.company_id, phone).first<{ id: string; name: string; assigned_to: string | null; project_name: string | null }>();
     if (!lead) return json({ lead: null, known: false });
     const mine = lead.assigned_to === user.id || user.role !== "rep";
-    return json({ known: true, lead: mine ? { id: lead.id, name: lead.name, project_name: lead.project_name, phone_masked: maskPhone(phone) } : null });
+    return json({ known: true, lead: mine ? { id: lead.id, name: lead.name, project_name: lead.project_name, phone, phone_masked: maskPhone(phone) } : null });
   }
 
   if (method === "GET" && path === "/api/device/lead-keys") return json({ items: await leadKeys(env, user), server_time: Date.now() });
@@ -135,7 +135,7 @@ export async function handleDevice(env: Env, request: Request, path: string, url
 
 /**
  * The phone's leads as number keys (SHA-256 of the E.164 number, the same key QCaller computes), so QCaller knows a
- * call is with a CRM lead however it was dialled, incoming calls included, without ever receiving the number.
+ * call is with a CRM lead however it was dialled, incoming calls included. The number itself is sent too, for display.
  * Reps get their assigned leads; owners and managers get all of the company's.
  */
 async function leadKeys(env: Env, user: User) {
@@ -143,7 +143,7 @@ async function leadKeys(env: Env, user: User) {
     ? await env.DB.prepare("SELECT id, name, phone FROM leads WHERE company_id = ? AND assigned_to = ? LIMIT 5000").bind(user.company_id, user.id).all<{ id: string; name: string; phone: string }>()
     : await env.DB.prepare("SELECT id, name, phone FROM leads WHERE company_id = ? LIMIT 5000").bind(user.company_id).all<{ id: string; name: string; phone: string }>();
   return Promise.all(rows.results.map(async (lead) => ({
-    key: await numberKey(lead.phone), lead_id: lead.id, name: lead.name, phone_masked: maskPhone(lead.phone),
+    key: await numberKey(lead.phone), lead_id: lead.id, name: lead.name, phone: lead.phone, phone_masked: maskPhone(lead.phone),
   })));
 }
 
@@ -184,6 +184,11 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
     "SELECT 1 FROM lead_events WHERE lead_id = ? AND kind = 'followup' AND created_at > ? LIMIT 1",
   ).bind(lead.id, startedAt).first();
   const dueCleared = lead.next_call_at != null && !setSince && lead.next_call_at <= startedAt + duration * 1000 + 3_600_000;
+  // No answer: book the next try by itself, unless a later follow-up is already set or the lead is closed.
+  const freeSlot = lead.next_call_at == null || dueCleared || (!setSince && lead.next_call_at <= now);
+  const retryAt = !answered && freeSlot && !CLOSED_STAGES.includes(lead.stage as StageId)
+    ? noAnswerFollowUp(lead.attempts + 1, startedAt + duration * 1000)
+    : null;
   const [insert] = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO calls (id, company_id, lead_id, user_id, project_id, phone, direction, started_at, duration_sec, answered, status, rep_note, created_at, updated_at)
@@ -191,12 +196,15 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
     ).bind(id, user.company_id, lead.id, user.id, lead.project_id, phone, direction, startedAt, duration, answered, hasRecording ? "metadata" : "no_recording", note, now, now),
     env.DB.prepare(
       `UPDATE leads SET last_call_at = ?, attempts = ?, stage = CASE WHEN ? = 1 AND stage = 'new' THEN 'contacted' ELSE stage END,
-         next_call_at = CASE WHEN ? = 1 THEN NULL ELSE next_call_at END, next_call_reason = CASE WHEN ? = 1 THEN NULL ELSE next_call_reason END, updated_at = ?
+         next_call_at = CASE WHEN ? IS NOT NULL THEN ? WHEN ? = 1 THEN NULL ELSE next_call_at END,
+         next_call_reason = CASE WHEN ? IS NOT NULL THEN ? WHEN ? = 1 THEN NULL ELSE next_call_reason END, updated_at = ?
          WHERE id = ? AND EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ?)`,
-    ).bind(startedAt, answered ? 0 : lead.attempts + 1, answered, dueCleared ? 1 : 0, dueCleared ? 1 : 0, now, lead.id, id, user.company_id),
+    ).bind(startedAt, answered ? 0 : lead.attempts + 1, answered, retryAt, retryAt, dueCleared ? 1 : 0, retryAt, NO_ANSWER_REASON, dueCleared ? 1 : 0,
+      now, lead.id, id, user.company_id),
   ]);
   if (!insert.meta.changes) return deleted;
   await addEvent(env, lead, user.id, "call", { call_id: id, direction, answered: !!answered, duration_sec: duration, first }, id);
+  if (retryAt != null) await addEvent(env, lead, user.id, "followup", { at: retryAt, reason: NO_ANSWER_REASON, call_id: id, auto: true }, id);
   if (answered && lead.stage === "new") await addEvent(env, lead, user.id, "stage", { call_id: id, from: "new", to: "contacted", auto: true }, id);
   if (note) await addCallNote(env, lead, user.id, id, note);
   return { call_id: id, lead_id: lead.id, status: hasRecording ? "metadata" : "no_recording", upload: hasRecording };

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Camera, FileSpreadsheet, Globe, Keyboard, Megaphone, Plus, Search, Upload } from "lucide-react";
 import { api, fmtAgo, fmtDateTime, type Lead, type LeadDetail, type Member, type Project } from "../api";
 import { Empty, Field, Loading, Modal, PhoneInput, StageChip, useAction, useApp, useLoad } from "../ui";
-import { PURCHASE_INTEREST, VISIT_INTEREST } from "../../../shared/domain";
+import { formTag, PURCHASE_INTEREST, VISIT_INTEREST } from "../../../shared/domain";
 import { InterestBadges } from "../LeadInterest";
 
 export function Leads() {
@@ -114,7 +114,7 @@ export function Leads() {
               {rows.map((l) => (
                 <tr key={l.id} className={selected.has(l.id) ? "sel" : ""} onClick={() => openLead(l.id)}>
                   {isLeader && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.name}`} checked={selected.has(l.id)} onChange={() => toggle(l.id)} /></td>}
-                  <td><div className="name">{l.name}</div><div className="sub">{l.phone || l.phone_masked} · {l.source}</div></td>
+                  <td><div className="name">{l.name}{formTag(l.form_name) && <span className="chip tone-neutral form-tag" title={l.form_name ?? undefined}>{formTag(l.form_name)}</span>}</div><div className="sub">{l.phone || l.phone_masked} · {l.source}</div></td>
                   <td><StageChip id={l.stage} /><InterestBadges interest={l.interest} /></td>
                   <td className="hide-sm">{l.project_name || <span className="muted">–</span>}</td>
                   {isLeader && <td className="hide-sm">{l.rep_name || <span className="chip tone-wait">Unassigned</span>}</td>}

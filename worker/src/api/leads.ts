@@ -16,14 +16,14 @@ export interface LeadRow {
   purchase_interest?: string | null; visit_interest?: string | null; last_whatsapp_at?: number | null; archived_at: number | null;
 }
 
-/** Reps never receive the real number, only a masked one. */
-export function leadView(row: LeadRow, viewer: User) {
+/** Everyone who can see a lead sees its full number (the owner asked for no masking, reps included). */
+export function leadView(row: LeadRow, _viewer: User) {
   const { phone, company_id: _company, purchase_interest, visit_interest, ...rest } = row;
   const interest: LeadInterest = {
     purchase: parseJson(purchase_interest ?? null, undefined),
     visit: parseJson(visit_interest ?? null, undefined),
   };
-  return { ...rest, phone: isLeader(viewer) ? phone : null, phone_masked: maskPhone(phone), interest };
+  return { ...rest, phone, phone_masked: maskPhone(phone), interest };
 }
 
 /** When someone last opened this lead's WhatsApp chat from QCaller. Whether a message was sent isn't known. */
@@ -148,9 +148,9 @@ async function queryLeads(env: Env, user: User, url: URL, after?: string) {
   const q = url.searchParams.get("q")?.trim();
   if (q) {
     const digits = q.replace(/\D/g, "");
-    where.push(digits.length >= 4 && isLeader(user) ? "(l.name LIKE ? OR l.phone LIKE ?)" : "l.name LIKE ?");
+    where.push(digits.length >= 4 ? "(l.name LIKE ? OR l.phone LIKE ?)" : "l.name LIKE ?");
     args.push(`%${q}%`);
-    if (digits.length >= 4 && isLeader(user)) args.push(`%${digits}%`);
+    if (digits.length >= 4) args.push(`%${digits}%`);
   }
   if (after !== undefined) {
     where.push("l.id > ?");
@@ -354,7 +354,7 @@ export interface CallRow {
 const CALL_SELECT = `SELECT c.*, l.name AS lead_name, u.name AS rep_name, p.name AS project_name FROM calls c
   LEFT JOIN leads l ON l.id = c.lead_id LEFT JOIN users u ON u.id = c.user_id LEFT JOIN projects p ON p.id = c.project_id`;
 
-/** Hides scores from reps when the owner turned that off; masks numbers for reps. */
+/** Hides scores from reps when the owner turned that off. Numbers are shown in full to everyone. */
 export function callView(row: CallRow, viewer: User, repsSeeScores: boolean, full = false) {
   const analysis = parseJson<CallAnalysis | null>(row.analysis, null);
   if (analysis) analysis.suggested_stage = groundedStage(analysis.suggested_stage, analysis.interest);
@@ -362,7 +362,7 @@ export function callView(row: CallRow, viewer: User, repsSeeScores: boolean, ful
   const { company_id: _c, recording_key, phone, transcript, analysis: _a, ...rest } = row;
   return {
     ...rest,
-    phone: isLeader(viewer) ? phone : null,
+    phone,
     phone_masked: maskPhone(phone),
     has_recording: !!recording_key && row.status !== "metadata",
     score: hideScores ? null : row.score,

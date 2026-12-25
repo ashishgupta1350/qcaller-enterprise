@@ -6,14 +6,15 @@ import { notify } from "../notify";
 import { addIntakeLeads, intakeOwner, readSheetRow, sameSecret } from "./lead-intake";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
-const LEAD_FIELDS = "id,created_time,ad_name,campaign_name,platform,field_data";
+const LEAD_FIELDS = "id,created_time,ad_name,campaign_name,platform,form_id,field_data";
 /** Older leads on the Page's forms are left alone when it is first connected. */
 const CATCH_UP_MS = 7 * 86_400_000;
 
 interface GraphLead {
-  id: string; created_time?: string; ad_name?: string; campaign_name?: string; platform?: string;
+  id: string; created_time?: string; ad_name?: string; campaign_name?: string; platform?: string; form_id?: string;
   field_data?: { name: string; values?: unknown[] }[];
 }
+interface GraphForm { id: string; name?: string; leads?: { data?: GraphLead[] } }
 
 class GraphError extends Error {
   constructor(message: string, public code: number, public subcode: number) { super(message); }
@@ -33,8 +34,10 @@ async function graph<T>(env: Env, path: string): Promise<T> {
 }
 
 /** The same shape as a row of Meta's Google Sheet, id included, so a lead that arrives both ways is added once. */
-export function readGraphLead(lead: GraphLead) {
-  const row: Record<string, unknown> = { id: `l:${lead.id}`, created_time: lead.created_time, ad_name: lead.ad_name, campaign_name: lead.campaign_name, platform: lead.platform };
+export function readGraphLead(lead: GraphLead, formName?: string | null) {
+  const row: Record<string, unknown> = {
+    id: `l:${lead.id}`, created_time: lead.created_time, ad_name: lead.ad_name, campaign_name: lead.campaign_name, platform: lead.platform, form_name: formName,
+  };
   for (const field of lead.field_data ?? []) row[field.name] = (field.values ?? []).join(", ");
   return readSheetRow(row);
 }
@@ -79,26 +82,48 @@ export async function handleMetaWebhook(env: Env, request: Request, url: URL): P
       console.warn("Meta lead could not be read", (error as Error).message);
       throw new HttpError(502, "The lead could not be read from Meta.");
     }
-    await addIntakeLeads(env, [readGraphLead(lead)]);
+    await addIntakeLeads(env, [readGraphLead(lead, await formName(env, lead.form_id))]);
   }
   return new Response("ok");
+}
+
+/** The form's name for the lead's tag; a lead without it is still added. */
+async function formName(env: Env, formId: string | undefined): Promise<string | null> {
+  if (!formId || !/^\d+$/.test(formId)) return null;
+  try {
+    return (await graph<{ name?: string }>(env, `${formId}?fields=name`)).name ?? null;
+  } catch (error) {
+    console.warn("Meta form name could not be read", (error as Error).message);
+    return null;
+  }
 }
 
 /** Adds the Page's newest leads that aren't in the CRM yet, from every form. */
 export async function catchUpMetaLeads(env: Env): Promise<void> {
   if (!env.META_PAGE_TOKEN || !env.META_PAGE_ID) return;
   try {
-    const forms = await graph<{ data?: { leads?: { data?: GraphLead[] } }[] }>(
-      env, `${env.META_PAGE_ID}/leadgen_forms?limit=50&fields=${encodeURIComponent(`id,leads.limit(25){${LEAD_FIELDS}}`)}`,
+    const forms = await graph<{ data?: GraphForm[] }>(
+      env, `${env.META_PAGE_ID}/leadgen_forms?limit=50&fields=${encodeURIComponent(`id,name,leads.limit(50){${LEAD_FIELDS}}`)}`,
     );
     const since = Date.now() - CATCH_UP_MS;
     const owner = await intakeOwner(env);
-    const known = await env.DB.prepare("SELECT external_id FROM lead_intake WHERE company_id = ? AND created_at > ?").bind(owner.company_id, since).all<{ external_id: string }>();
+    const known = await env.DB.prepare(
+      "SELECT i.external_id, l.form_name FROM lead_intake i LEFT JOIN leads l ON l.id = i.lead_id WHERE i.company_id = ? AND i.created_at > ?",
+    ).bind(owner.company_id, since).all<{ external_id: string; form_name: string | null }>();
     const ids = new Set(known.results.map((row) => row.external_id));
-    const recent = (forms.data ?? []).flatMap((form) => form.leads?.data ?? [])
-      .filter((lead) => Date.parse(lead.created_time ?? "") > since && !ids.has(`l:${lead.id}`))
-      .sort((a, b) => Date.parse(a.created_time!) - Date.parse(b.created_time!));
-    if (recent.length) await addIntakeLeads(env, recent.map(readGraphLead));
+    const untagged = new Set(known.results.filter((row) => !row.form_name).map((row) => row.external_id));
+    const all = (forms.data ?? []).flatMap((form) => (form.leads?.data ?? []).map((lead) => ({ lead, form: form.name ?? null })))
+      .filter(({ lead }) => Date.parse(lead.created_time ?? "") > since);
+    const recent = all.filter(({ lead }) => !ids.has(`l:${lead.id}`))
+      .sort((a, b) => Date.parse(a.lead.created_time!) - Date.parse(b.lead.created_time!));
+    if (recent.length) await addIntakeLeads(env, recent.map(({ lead, form }) => readGraphLead(lead, form)));
+    // Leads that arrived before forms were tracked get their form's name once.
+    for (const { lead, form } of all) {
+      if (!form || !untagged.has(`l:${lead.id}`)) continue;
+      await env.DB.prepare(
+        "UPDATE leads SET form_name = ? WHERE form_name IS NULL AND id = (SELECT lead_id FROM lead_intake WHERE company_id = ? AND external_id = ?)",
+      ).bind(form.slice(0, 120), owner.company_id, `l:${lead.id}`).run();
+    }
   } catch (error) {
     console.warn("Meta leads could not be checked", (error as Error).message);
     if (error instanceof GraphError && error.needsOwner) await tellOwner(env);

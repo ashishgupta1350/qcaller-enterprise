@@ -7,7 +7,7 @@ How a paired QCaller phone talks to QCaller Enterprise. Source: `worker/src/api/
 - Every call except `claim` sends `Authorization: Bearer <token>` and `X-App-Version: <versionName>`.
 - Errors: non-2xx status with `{ "error": "Plain-English message" }`. `401` means the phone was unpaired or the person was removed: forget the token and show "Pair again".
 - Times are Unix milliseconds. Phone numbers are E.164 (`+919812345210`).
-- Reps never get full customer numbers in lists. They get `phone: null` and `phone_masked: "98XXXXX210"`. To place a call, ask `GET /leads/{id}/dial`, pass the number straight to the dialer, and don't store or show it.
+- Everyone who can see a lead gets its full number in `phone` (reps too, since 25 Dec 2026). `phone_masked` is still sent for older app versions. To place a call, `GET /leads/{id}/dial` still works.
 
 ## Pairing
 
@@ -57,7 +57,7 @@ Lead object (same shape in `today`, `leads`, `leads/{id}`):
 ```json
 {
   "id": "ld_…", "project_id": "pr_…", "project_name": "The Clermont", "name": "Sangeeta",
-  "phone": null, "phone_masked": "98XXXXX210", "email": null, "source": "manual",
+  "phone": "+919812345210", "phone_masked": "98XXXXX210", "email": null, "source": "manual", "form_name": null,
   "stage": "new", "lost_reason": null, "assigned_to": "u_…", "rep_name": "Asha",
   "budget": "1.5 Cr", "configuration": "3 BHK", "purpose": "own use", "notes": null,
   "next_call_at": null, "next_call_reason": null, "attempts": 0, "last_call_at": null, "last_whatsapp_at": null,
@@ -83,8 +83,8 @@ Owners and managers get the real `phone`; reps get `null`.
 - `POST /api/device/leads/{id}/note` `{ text, call_id? }` → `{ ok: true }`. With `call_id`, sending the same note again adds it only once.
 - `PUT /api/device/leads/{id}/chat` `{ text }` → `{ added, chat }`. `text` is a WhatsApp chat pasted as copied messages, an exported chat or plain text (at most 400,000 characters). It is merged into the lead's one saved chat; messages already there are kept once. The AI analyses it within a minute or two. Chat: `{ status: "queued" | "ready" | "failed", message_count, last_message_at, updated_at, summary, analysis, error }`, with `analysis` as in a Call.
 - `POST /api/device/leads/{id}/followup` `{ at: <ms or null>, reason?: "Call after 5 pm" }` → updated lead.
-- `GET /api/device/lead-keys` → `{ items: [{ key, lead_id, name, phone_masked }], server_time }`. `key` is the SHA-256 hex of the lead's E.164 number, so the phone never receives the number itself. Reps get their assigned leads; owners and managers get all of the company's. QCaller fetches it on every sync (app open and every 15 minutes) and treats any call whose number has a listed key as a CRM-lead call: incoming or outgoing, and however it was dialled.
-- `POST /api/device/lookup` `{ phone }` → `{ known: true, lead: { id, name, project_name, phone_masked } | null }` or `{ known: false, lead: null }`. Use it to decide the upload policy for calls that weren't started from Today, and to show the lead's name on incoming calls. `lead` is `null` when the number belongs to another rep's lead.
+- `GET /api/device/lead-keys` → `{ items: [{ key, lead_id, name, phone, phone_masked }], server_time }`. `key` is the SHA-256 hex of the lead's E.164 number; `phone` is the number itself, for display. Reps get their assigned leads; owners and managers get all of the company's. QCaller fetches it on every sync (app open and every 15 minutes) and treats any call whose number has a listed key as a CRM-lead call: incoming or outgoing, and however it was dialled.
+- `POST /api/device/lookup` `{ phone }` → `{ known: true, lead: { id, name, project_name, phone, phone_masked } | null }` or `{ known: false, lead: null }`. Use it to decide the upload policy for calls that weren't started from Today, and to show the lead's name on incoming calls. `lead` is `null` when the number belongs to another rep's lead.
 
 ## After a call
 
@@ -107,7 +107,7 @@ Owners and managers get the real `phone`; reps get `null`.
 ```
 → `{ "call_id": "c-…", "lead_id": "ld_…", "status": "metadata" | "no_recording" | …, "upload": true }`
 
-The server updates the lead: attempts count, last call, and `new → contacted` when answered. A number not yet in the CRM becomes a new lead assigned to this rep. If `upload` is `true`, send the recording.
+The server updates the lead: attempts count, last call, and `new → contacted` when answered. An unanswered call books the next try by itself (`next_call_reason` "No answer, try again"): 1 hour later for the first three tries, then 10 AM IST the next morning, none after 6 tries. It doesn't replace a later follow-up that is already set, and closed leads get none. A number not yet in the CRM becomes a new lead assigned to this rep. If `upload` is `true`, send the recording.
 
 If an owner deleted this call in the CRM, a retry returns `status: "deleted"` and `upload: false`. Keep any on-device recording under the phone's normal retention rules.
 
@@ -130,7 +130,7 @@ An upload retried after deletion returns `{ ok: true, status: "deleted" }` witho
   "analysis": { "summary", "needs", "buyer_potential", "suggested_stage", "next_call_at", "next_step",
                 "scores": { "facts": 8, … }, "tips": ["…"], "wrong_facts": [{ "said", "correct" }] },
   "transcript": [{ "sec": 0, "speaker": "Rep" | "Customer" | "", "text": "…" }],
-  "phone": null, "phone_masked": "98XXXXX210", "has_recording": true
+  "phone": "+919812345210", "phone_masked": "98XXXXX210", "has_recording": true
 }
 ```
 `GET /api/device/calls/{call_id}/audio` streams the recording (Range supported).
@@ -141,9 +141,11 @@ An upload retried after deletion returns `{ ok: true, status: "deleted" }` witho
 |---|---|---|
 | `all` | upload | upload |
 | `leads` | upload | keep on phone only |
-| `choose` (default) | upload | ask the rep in the after-call sheet: **Send to CRM** / **Keep private** |
+| `choose` (default) | upload | keep on phone only (QCaller 25 Dec 2026 on; older versions asked **Send to CRM** / **Keep private**) |
 
-"Keep private" sends nothing at all, not even the call details. Uploaded calls skip QCaller's on-phone transcription, because the server transcribes them.
+QCaller asks for details (stage, budget, services, follow-up, note) only after answered calls with CRM leads, in one review list rather than a card per call. Missed and unanswered calls are sent without asking. Uploaded calls skip QCaller's on-phone transcription, because the server transcribes them.
+
+Leads from Meta carry `form_name`, the lead form they came from (e.g. "Invert | App Development"); apps show the part after the last `|` as a tag.
 
 ## Notifications
 
