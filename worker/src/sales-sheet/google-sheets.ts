@@ -101,19 +101,19 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-let cachedToken: { email: string; token: string; exp: number } | null = null;
+const cachedTokens = new Map<string, { token: string; exp: number }>();
 
 /** Exchanges a signed RS256 Service Account JWT for a short-lived Google OAuth2 access token. */
-export async function getGoogleAccessToken(creds: ServiceAccountCreds): Promise<string> {
+export async function getGoogleAccessToken(creds: ServiceAccountCreds, scope = SCOPE): Promise<string> {
   const nowSec = Math.floor(Date.now() / 1000);
-  if (cachedToken && cachedToken.email === creds.client_email && cachedToken.exp > nowSec + 60) {
-    return cachedToken.token;
-  }
+  const cacheKey = `${creds.client_email} ${scope}`;
+  const cached = cachedTokens.get(cacheKey);
+  if (cached && cached.exp > nowSec + 60) return cached.token;
 
   const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claim = base64Url(JSON.stringify({
     iss: creds.client_email,
-    scope: SCOPE,
+    scope,
     aud: TOKEN_URL,
     iat: nowSec,
     exp: nowSec + 3600,
@@ -147,7 +147,7 @@ export async function getGoogleAccessToken(creds: ServiceAccountCreds): Promise<
   if (!res.ok || !data.access_token) {
     throw new Error(`Google OAuth token failed (${res.status}): ${data.error_description || data.error || "unknown"}`);
   }
-  cachedToken = { email: creds.client_email, token: data.access_token, exp: nowSec + (data.expires_in || 3600) };
+  cachedTokens.set(cacheKey, { token: data.access_token, exp: nowSec + (data.expires_in || 3600) });
   return data.access_token;
 }
 

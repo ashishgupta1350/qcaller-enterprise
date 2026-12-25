@@ -7,7 +7,7 @@ import { InterestBadges } from "../LeadInterest";
 
 export function Leads() {
   const { isLeader, me, go, openLead } = useApp();
-  const [stage, setStage] = useState("");
+  const [stage, setStage] = useState(() => new URLSearchParams(location.hash.split("?")[1]).get("stage") || "");
   const [interest, setInterest] = useState("");
   const [project, setProject] = useState("");
   const [rep, setRep] = useState("");

@@ -37,6 +37,9 @@ export function App() {
   const [more, setMore] = useState(false);
   const hash = useHash();
 
+  const page = hash.split("?")[0];
+  useEffect(() => { window.scrollTo(0, 0); }, [page]); // Every page opens at its top.
+
   const loadMe = useCallback(async () => {
     try {
       setMe(await api<Me>("/api/me"));
@@ -86,7 +89,7 @@ export function App() {
     { h: "/reports", label: "Reports", icon: BarChart3 },
     ...(ctx.isOwner ? [{ h: "/team", label: "Team", icon: Users }, { h: "/settings", label: "Settings", icon: SettingsIcon }] : []),
   ];
-  const path = hash.split("?")[0];
+  const path = page;
   const section = "/" + (path.split("/")[1] || "");
   const projectMatch = path.match(/^\/projects\/([\w-]+)/);
 

@@ -5,6 +5,7 @@ import { isLeader, scope } from "../auth";
 import { notify } from "../notify";
 import { getRecordingBytes, RECORDING_DAYS, streamAudioBytes } from "../recordings";
 import { groundedStage } from "../ai/interest";
+import { chatView } from "./chats";
 
 export interface LeadRow {
   id: string; company_id: string; project_id: string | null; name: string; phone: string; email: string | null; source: string;
@@ -12,7 +13,7 @@ export interface LeadRow {
   purpose: string | null; notes: string | null; next_call_at: number | null; next_call_reason: string | null; attempts: number;
   last_call_at: number | null; buyer_potential: number | null; created_at: number; updated_at: number;
   project_name?: string | null; rep_name?: string | null;
-  purchase_interest?: string | null; visit_interest?: string | null;
+  purchase_interest?: string | null; visit_interest?: string | null; last_whatsapp_at?: number | null; archived_at: number | null;
 }
 
 /** Reps never receive the real number, only a masked one. */
@@ -25,7 +26,10 @@ export function leadView(row: LeadRow, viewer: User) {
   return { ...rest, phone: isLeader(viewer) ? phone : null, phone_masked: maskPhone(phone), interest };
 }
 
-const LEAD_SELECT = `SELECT l.*, p.name AS project_name, u.name AS rep_name FROM leads l
+/** When someone last opened this lead's WhatsApp chat from QCaller. Whether a message was sent isn't known. */
+const LAST_WHATSAPP = `(SELECT MAX(w.created_at) FROM lead_events w WHERE w.lead_id = l.id AND w.kind = 'whatsapp') AS last_whatsapp_at`;
+
+const LEAD_SELECT = `SELECT l.*, p.name AS project_name, u.name AS rep_name, ${LAST_WHATSAPP} FROM leads l
   LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.assigned_to`;
 
 function latestAiInterest(axis: "purchase" | "visit") {
@@ -59,7 +63,7 @@ function latestInterest(axis: "purchase" | "visit") {
 }
 
 const LEAD_INTEREST_SELECT = `SELECT l.*, p.name AS project_name, u.name AS rep_name,
-  ${latestInterest("purchase")} AS purchase_interest, ${latestInterest("visit")} AS visit_interest
+  ${latestInterest("purchase")} AS purchase_interest, ${latestInterest("visit")} AS visit_interest, ${LAST_WHATSAPP}
   FROM leads l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.assigned_to`;
 
 export async function getLead(env: Env, user: User, id: string): Promise<LeadRow> {
@@ -128,6 +132,7 @@ async function queryLeads(env: Env, user: User, url: URL, after?: string) {
     const value = url.searchParams.get(param);
     if (value) { where.push(`${column} = ?`); args.push(value); }
   };
+  where.push(url.searchParams.get("archived") ? "l.archived_at IS NOT NULL" : "l.archived_at IS NULL");
   filter("stage", "l.stage");
   filter("project", "l.project_id");
   filter("rep", "l.assigned_to");
@@ -220,6 +225,12 @@ export async function updateLead(env: Env, user: User, id: string, input: Record
       args.push(str(input[field], field === "notes" ? 4000 : 200));
     }
   }
+  if (input.archived !== undefined && !!input.archived !== (lead.archived_at != null)) {
+    if (!isLeader(user)) throw new HttpError(403, "Only the owner can archive leads.");
+    sets.push("archived_at = ?");
+    args.push(input.archived ? Date.now() : null);
+    events.push([input.archived ? "archived" : "restored", {}]);
+  }
   if (input.phone !== undefined) {
     if (!isLeader(user)) throw new HttpError(403, "Only the owner can change phone numbers.");
     const phone = normalizePhone(str(input.phone));
@@ -256,10 +267,19 @@ export async function updateLead(env: Env, user: User, id: string, input: Record
   return leadView(await getLead(env, user, id), user);
 }
 
-export async function addNote(env: Env, user: User, id: string, text: string | null) {
+/** A call's note, once: the phone sends it again when a reply gets lost. */
+export async function addCallNote(env: Env, lead: { id: string; company_id: string }, userId: string, callId: string, text: string) {
+  const id = `ev_note_${await sha256(JSON.stringify([lead.company_id, callId, text]))}`;
+  await env.DB.prepare(`INSERT OR IGNORE INTO lead_events (id, company_id, lead_id, user_id, kind, data, created_at)
+    SELECT ?, ?, ?, ?, 'note', ?, ? WHERE EXISTS (SELECT 1 FROM calls WHERE id = ? AND company_id = ? AND lead_id = ?)`)
+    .bind(id, lead.company_id, lead.id, userId, JSON.stringify({ call_id: callId, text }), Date.now(), callId, lead.company_id, lead.id).run();
+}
+
+export async function addNote(env: Env, user: User, id: string, text: string | null, callId: string | null = null) {
   if (!text) throw new HttpError(400, "Write a note first.");
   const lead = await getLead(env, user, id);
-  await addEvent(env, lead, user.id, "note", { text: text.slice(0, 4000) });
+  if (callId) await addCallNote(env, lead, user.id, callId, text.slice(0, 2000));
+  else await addEvent(env, lead, user.id, "note", { text: text.slice(0, 4000) });
   await env.DB.prepare("UPDATE leads SET updated_at = ? WHERE id = ?").bind(Date.now(), id).run();
 }
 
@@ -313,7 +333,7 @@ export async function importLeads(env: Env, user: User, rows: ImportRow[], defau
 
 /** Today's calls for one person, sorted by priority. */
 export async function todayList(env: Env, user: User, now = Date.now()) {
-  const rows = await env.DB.prepare(`${LEAD_SELECT} WHERE l.company_id = ? AND l.assigned_to = ? AND l.stage NOT IN ('booked', 'lost')`)
+  const rows = await env.DB.prepare(`${LEAD_SELECT} WHERE l.company_id = ? AND l.assigned_to = ? AND l.archived_at IS NULL AND l.stage NOT IN ('booked', 'lost')`)
     .bind(user.company_id, user.id).all<LeadRow>();
   return rows.results
     .map((row) => ({ row, reason: todayReason(row, now), priority: priorityScore(row, now) }))
@@ -389,6 +409,7 @@ export async function leadDetail(env: Env, user: User, id: string, repsSeeScores
   const calls = await env.DB.prepare(`${CALL_SELECT} WHERE c.lead_id = ? ORDER BY c.started_at DESC LIMIT 100`).bind(id).all<CallRow>();
   return {
     lead: leadView(lead, user),
+    chat: await chatView(env, id),
     events: events.results.map((e) => ({ ...e, data: parseJson(e.data, {}) })),
     calls: calls.results.filter((c) => isLeader(user) || c.user_id === user.id).map((c) => callView(c, user, repsSeeScores, true)),
   };

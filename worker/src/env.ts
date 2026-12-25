@@ -9,6 +9,19 @@ export interface Env {
   GOOGLE_CLIENT_ID?: string;
   OWNER_EMAIL?: string;
   COMPANY_NAME?: string;
+  /** "agency" for a marketing agency; anything else is a real-estate company. */
+  BUSINESS_TYPE?: string;
+  /** Runs the background work instead of cron (timer.ts), for a copy that has no cron slot. */
+  TIMER?: DurableObjectNamespace<import("./timer").Timer>;
+  /** Lets the Google Sheet script add Meta ad leads (api/lead-intake.ts). */
+  LEAD_INTAKE_SECRET?: string;
+  /** Meta leads without the sheet (api/meta-leads.ts): the Page, its access token, and the Meta app's secret. */
+  META_PAGE_ID?: string;
+  META_PAGE_TOKEN?: string;
+  META_APP_SECRET?: string;
+  /** Instant phone alerts (push.ts): Firebase's service account key and google-services.json, each as JSON text. */
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  FIREBASE_ANDROID_CONFIG?: string;
   DEV_LOGIN?: string;
   REPORT_FROM_EMAIL?: string;
   /** Model overrides, so a better or cheaper model can be swapped without a code change. */

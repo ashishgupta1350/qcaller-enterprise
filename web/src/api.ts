@@ -55,7 +55,8 @@ export interface McubeSyncState {
   last_poll_at: number | null; last_success_at: number | null; last_error: string | null; last_synced_count: number; last_webhook_at: number | null;
 }
 export interface McubeCallsResponse { items: McubeCall[]; sync: McubeSyncState }
-export interface LeadDetail { lead: Lead; events: { id: string; kind: string; data: Record<string, unknown>; created_at: number; user_name: string | null }[]; calls: Call[] }
+export interface LeadChat { status: "queued" | "ready" | "failed"; message_count: number; last_message_at: number; updated_at: number; summary: string | null; analysis: CallAnalysis | null; error: string | null }
+export interface LeadDetail { lead: Lead; chat: LeadChat | null; events: { id: string; kind: string; data: Record<string, unknown>; created_at: number; user_name: string | null }[]; calls: Call[] }
 export interface Member { id: string; email: string | null; name: string; role: Role; active: number; phones: number; phone_last_seen: number | null; open_leads: number; created_at: number }
 export interface Device { id: string; user_id: string; user_name: string; label: string | null; app_version: string | null; created_at: number; last_seen_at: number }
 export interface Project { id: string; name: string; city: string | null; status: string; learning: number; active_playbook_id: string | null; leads: number; learning_items: number; learning_calls: number; playbook_version: number | null }
@@ -67,7 +68,12 @@ export interface Knowledge {
   building: { status: string; error: string | null } | null;
 }
 export interface CallerActivity { id: string; name: string; role: Role; stats: RepDayStats }
-export interface Dashboard { day: string; reps: CallerActivity[]; pipeline: { stage: string; n: number }[]; new_leads: number; unassigned: number }
+export interface Charts {
+  arrivals: { at: number; source: string; ad: string | null; stage: string; called: boolean; archived: boolean }[];
+  calls: { day: number; made: number; connected: number }[];
+  not_called: number; open: number; first_call_minutes: number | null;
+}
+export interface Dashboard { day: string; reps: CallerActivity[]; pipeline: { stage: string; n: number }[]; new_leads: number; unassigned: number; charts: Charts }
 export interface Report { id: string; user_id: string; user_name: string; day: string; stats: RepDayStats; ai: { headline: string; good: string[]; bad: string[]; improve: string[] } | null; created_at: number }
 
 export type SummaryPeriod = "day" | "week" | "month";

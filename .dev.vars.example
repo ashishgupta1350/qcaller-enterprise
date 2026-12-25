@@ -4,6 +4,17 @@ GOOGLE_CLIENT_ID=
 # First person to sign in with this email becomes the owner of a new company.
 OWNER_EMAIL=
 COMPANY_NAME=One Group
+# "agency" for a marketing agency (stage names and AI wording). Leave empty for real estate.
+BUSINESS_TYPE=
+# Shared with scripts/meta-leads-apps-script.gs, which sends Meta ad leads from a Google Sheet.
+LEAD_INTAKE_SECRET=
+# Meta leads read directly from the Page (optional).
+META_PAGE_ID=
+META_PAGE_TOKEN=
+META_APP_SECRET=
+# Instant phone alerts through Firebase (optional): both are JSON files on one line.
+FIREBASE_SERVICE_ACCOUNT_JSON=
+FIREBASE_ANDROID_CONFIG=
 # Local development only: lets /api/auth/dev sign in without Google. Never set in production.
 DEV_LOGIN=1
 # Address the daily report email is sent from (must be on a Cloudflare Email Routing domain). Optional.

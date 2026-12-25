@@ -14,6 +14,10 @@ export const STAGES = [
   { id: "booked", label: "Booked" },
   { id: "lost", label: "Lost" },
 ] as const;
+/** Starting stage names for a marketing agency; the owner can rename them in Settings. */
+export const AGENCY_STAGE_LABELS: Record<string, string> = {
+  visit_booked: "Meeting booked", visit_done: "Meeting done", negotiation: "Proposal sent", booked: "Won",
+};
 export type StageId = (typeof STAGES)[number]["id"];
 export const STAGE_IDS: readonly StageId[] = STAGES.map((s) => s.id);
 export const CLOSED_STAGES: readonly StageId[] = ["booked", "lost"];
@@ -88,6 +92,13 @@ export function endOfIstDay(ms: number): number {
 }
 export function startOfIstDay(ms: number): number {
   return Date.parse(`${istDay(ms)}T00:00:00.000Z`) - IST_OFFSET_MS;
+}
+
+/** Middle value, or null for an empty list. */
+export function median(values: number[]): number | null {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length === 0 ? null : sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
 // ---------- Today's calls ----------

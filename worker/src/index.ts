@@ -2,13 +2,17 @@
 import type { Env, User } from "./env";
 import { HttpError, body, json, str } from "./http";
 import { endSession, sessionUser, startSession, userForEmail, verifyGoogleToken, isLeader } from "./auth";
-import { enqueue, runDailyReports, runJobs } from "./jobs";
+import { enqueue, runJobs } from "./jobs";
+import { dailyWork, minuteWork, startTimer } from "./timer";
+export { Timer } from "./timer";
 import { handleDevice } from "./api/device";
-import { deleteCall, purgeDeletedRecordings } from "./api/call-deletion";
+import { deleteCall } from "./api/call-deletion";
 import { createLeadFromMcubeCall, getMcubeCallRow, listMcubeCalls, mcubeCallView, retryMcubeCall, streamMcubeRecording, syncMcubeNow } from "./api/mcube";
 import { backfillActions, createManualAction, generateAgentOverview, getAgentsSummary, listActions, updateAction } from "./api/agents";
-import { getSalesSheetView, handleB2bLeadEventWebhook, handleB2bReportIngest, handleInboundB2bEmail, handleSalesSheetTrigger, runScheduledSalesSheet, syncSalesSheetWeb, uploadB2bReportWeb } from "./api/sales-sheet";
-import { handleMcubeWebhook, pollMcubeCalls } from "./mcube";
+import { getSalesSheetView, handleB2bLeadEventWebhook, handleB2bReportIngest, handleInboundB2bEmail, handleSalesSheetTrigger, syncSalesSheetWeb, uploadB2bReportWeb } from "./api/sales-sheet";
+import { handleLeadIntake } from "./api/lead-intake";
+import { handleMetaWebhook } from "./api/meta-leads";
+import { handleMcubeWebhook } from "./mcube";
 import {
   addNote, assignMany, callView, createLead, getCall, importLeads, leadDetail, listCalls, listLeads, streamRecording, todayList, updateLead,
 } from "./api/leads";
@@ -23,11 +27,12 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
+    keepTimerRunning(env, ctx);
     try {
       if (path.startsWith("/api/device/")) {
         const response = await handleDevice(env, request, path, url);
-        // An upload queues work for the every-minute cron (see kickJobs for local testing).
-        if (request.method === "PUT" && path.endsWith("/recording")) kickJobs(env, ctx);
+        // An upload queues work for the background jobs (see kickJobs).
+        if (request.method === "PUT" && /\/(recording|chat)$/.test(path)) kickJobs(env, ctx);
         return response;
       }
       if (path === "/api/integrations/mcube/hangup") {
@@ -35,6 +40,8 @@ export default {
         if (result.queued) kickJobs(env, ctx);
         return json(result);
       }
+      if (path === "/api/integrations/leads") return json(await handleLeadIntake(env, request));
+      if (path === "/api/integrations/meta") return await handleMetaWebhook(env, request, url);
       if (path === "/api/integrations/b2bbricks/report") {
         return json(await handleB2bReportIngest(env, request, url));
       }
@@ -53,18 +60,7 @@ export default {
   },
 
   async scheduled(event, env, ctx): Promise<void> {
-    if (event.cron === "30 14 * * *") {
-      ctx.waitUntil((async () => {
-        await runDailyReports(env).catch((err) => console.warn("daily reports failed", (err as Error).message));
-        await runScheduledSalesSheet(env).catch((err) => console.warn("sales sheet cron failed", (err as Error).message));
-      })());
-      return;
-    }
-    ctx.waitUntil((async () => {
-      await pollMcubeCalls(env).catch((err) => console.warn("MCube poll failed", (err as Error).message));
-      await runJobs(env, 13 * 60_000);
-    })());
-    ctx.waitUntil(purgeDeletedRecordings(env));
+    ctx.waitUntil(event.cron === "30 14 * * *" ? dailyWork(env) : minuteWork(env));
   },
 
   async email(message, env, ctx): Promise<void> {
@@ -237,11 +233,20 @@ async function handleWeb(env: Env, request: Request, path: string, url: URL, ctx
 
 const me = (user: User) => ({ id: user.id, name: user.name, email: user.email, role: user.role });
 
+let timerChecked = 0;
+/** A copy with a Timer checks for new Meta leads every minute, also before its first recording or chat: any use of the CRM starts it. */
+function keepTimerRunning(env: Env, ctx: ExecutionContext) {
+  if (!env.TIMER || Date.now() - timerChecked < 60_000) return;
+  timerChecked = Date.now();
+  ctx.waitUntil(startTimer(env));
+}
+
 /**
  * AI jobs run from the every-minute cron, which may run for 15 minutes. A request's waitUntil is cut off
  * about 30 seconds after the response, too short for transcription, so it is only used locally, where
- * `wrangler dev` has no cron.
+ * `wrangler dev` has no cron. A copy with a Timer instead of cron (timer.ts) starts it right away.
  */
 function kickJobs(env: Env, ctx: ExecutionContext) {
-  if (env.DEV_LOGIN === "1") ctx.waitUntil(runJobs(env, 10 * 60_000).catch(() => 0));
+  if (env.TIMER) ctx.waitUntil(startTimer(env, true));
+  else if (env.DEV_LOGIN === "1") ctx.waitUntil(runJobs(env, 10 * 60_000).catch(() => 0));
 }

@@ -1,5 +1,7 @@
 import type { Env, User } from "./env";
 import { HttpError, newId, randomToken, sha256 } from "./http";
+import { AGENCY_STAGE_LABELS } from "../../shared/domain";
+import { isAgency } from "./ai/pipeline";
 import { seedStatements } from "./seed";
 
 const SESSION_COOKIE = "qce_session";
@@ -68,8 +70,10 @@ export async function userForEmail(env: Env, email: string, name: string | undef
       env.DB.prepare("INSERT INTO companies (id, name, created_at) VALUES (?, ?, ?)").bind(companyId, env.COMPANY_NAME || "My company", now),
       env.DB.prepare("INSERT INTO users (id, company_id, email, name, role, created_at) VALUES (?, ?, ?, ?, 'owner', ?)")
         .bind(userId, companyId, normalized, name || normalized.split("@")[0], now),
-      env.DB.prepare("INSERT INTO settings (company_id, report_email) VALUES (?, ?)").bind(companyId, normalized),
-      ...seedStatements(env, companyId, userId, now),
+      env.DB.prepare("INSERT INTO settings (company_id, report_email, stage_labels) VALUES (?, ?, ?)")
+        .bind(companyId, normalized, JSON.stringify(isAgency(env) ? AGENCY_STAGE_LABELS : {})),
+      // The starting projects are One Group's; an agency starts empty.
+      ...(isAgency(env) ? [] : seedStatements(env, companyId, userId, now)),
     ]);
     return (await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first<User>())!;
   }

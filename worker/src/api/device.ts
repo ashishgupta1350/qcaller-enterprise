@@ -4,9 +4,11 @@ import type { Env, User } from "../env";
 import { HttpError, body, json, str } from "../http";
 import { claimPairCode, deviceUser } from "../auth";
 import { enqueue } from "../jobs";
-import { getSettings, listProjects, phoneActivity, settingsView } from "./admin";
+import { pushConfig } from "../push";
+import { saveChat } from "./chats";
+import { dashboard, getSettings, listProjects, phoneActivity, settingsView } from "./admin";
 import {
-  addEvent, addNote, callView, createLead, getCall, getLead, leadDetail, listLeadPage, listLeads, streamRecording, todayList, updateLead,
+  addCallNote, addEvent, addNote, callView, createLead, getCall, getLead, leadDetail, listLeadPage, listLeads, streamRecording, todayList, updateLead,
 } from "./leads";
 
 import { MAX_RECORDING_BYTES, putRecording } from "../recordings";
@@ -30,8 +32,13 @@ export async function handleDevice(env: Env, request: Request, path: string, url
     const company = await env.DB.prepare("SELECT id, name FROM companies WHERE id = ?").bind(user.company_id).first();
     return json({
       user: { id: user.id, name: user.name, role: user.role }, company, settings: await settingsView(env, user),
-      projects: (await listProjects(env, user)).map((p) => ({ id: p.id, name: p.name, city: p.city, status: p.status })), server_time: Date.now(),
+      projects: (await listProjects(env, user)).map((p) => ({ id: p.id, name: p.name, city: p.city, status: p.status })),
+      push: pushConfig(env), server_time: Date.now(),
     });
+  }
+  if (method === "PUT" && path === "/api/device/push") {
+    await env.DB.prepare("UPDATE devices SET fcm_token = ? WHERE id = ?").bind(str((await body(request)).token, 4096), deviceId).run();
+    return json({ ok: true });
   }
   if (method === "POST" && path === "/api/device/unpair") {
     await env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(deviceId).run();
@@ -41,11 +48,12 @@ export async function handleDevice(env: Env, request: Request, path: string, url
   if (method === "GET" && path === "/api/device/activity") {
     return json(await phoneActivity(env, user, url.searchParams.get("day") || istDay(Date.now()), seeScores));
   }
+  if (method === "GET" && path === "/api/device/dashboard") return json(await dashboard(env, user, istDay(Date.now())));
   if (method === "GET" && path === "/api/device/followups") {
     const now = Date.now();
     const due = await env.DB.prepare(
       `SELECT id, name, next_call_at FROM leads
-       WHERE company_id = ? AND assigned_to = ? AND stage NOT IN ('booked', 'lost') AND next_call_at > ? AND next_call_at <= ?
+       WHERE company_id = ? AND assigned_to = ? AND archived_at IS NULL AND stage NOT IN ('booked', 'lost') AND next_call_at > ? AND next_call_at <= ?
        ORDER BY next_call_at`,
     ).bind(user.company_id, user.id, now, now + 30 * 86_400_000).all();
     return json({ items: due.results, server_time: now });
@@ -83,16 +91,23 @@ export async function handleDevice(env: Env, request: Request, path: string, url
   }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/dial$/)) && method === "GET") {
     const lead = await getLead(env, user, m[1]);
-    await addEvent(env, lead, user.id, "dial", {});
+    await addEvent(env, lead, user.id, url.searchParams.get("for") === "whatsapp" ? "whatsapp" : "dial", {});
     return json({ phone: lead.phone });
   }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/stage$/)) && method === "POST") {
     const input = await body(request);
     return json(await updateLead(env, user, m[1], { stage: input.stage, lost_reason: input.lost_reason, stage_confirmed: true }));
   }
+  if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/archive$/)) && method === "POST") {
+    return json(await updateLead(env, user, m[1], { archived: (await body(request)).archived === true }));
+  }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/note$/)) && method === "POST") {
-    await addNote(env, user, m[1], str((await body(request)).text, 4000));
+    const input = await body(request);
+    await addNote(env, user, m[1], str(input.text, 4000), str(input.call_id, 90));
     return json({ ok: true });
+  }
+  if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/chat$/)) && method === "PUT") {
+    return json(await saveChat(env, user, m[1], await body(request)));
   }
   if ((m = path.match(/^\/api\/device\/leads\/([\w-]+)\/followup$/)) && method === "POST") {
     const input = await body(request);
@@ -137,6 +152,9 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
   const id = String(input.id ?? "");
   if (!/^c-[\w-]{3,80}$/.test(id)) throw new HttpError(400, "Bad call id.");
   const existing = await env.DB.prepare("SELECT id, lead_id, status FROM calls WHERE id = ? AND company_id = ?").bind(id, user.company_id).first<{ id: string; lead_id: string | null; status: string }>();
+  const note = str(input.note, 2000);
+  // The first reply was lost: keep a note the rep added before this retry.
+  if (existing && note && existing.lead_id) await addCallNote(env, { id: existing.lead_id, company_id: user.company_id }, user.id, id, note);
   if (existing) return { call_id: existing.id, lead_id: existing.lead_id, status: existing.status, upload: existing.status === "metadata" };
   const deleted = { call_id: id, lead_id: null, status: "deleted", upload: false };
   if (await env.DB.prepare("SELECT 1 FROM deleted_calls WHERE id = ? AND company_id = ?").bind(id, user.company_id).first()) return deleted;
@@ -161,12 +179,16 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
 
   const now = Date.now();
   const first = lead.last_call_at == null;
-  const dueCleared = lead.next_call_at != null && lead.next_call_at <= startedAt + duration * 1000 + 3_600_000;
+  // This call fulfils a follow-up that was due, but not one that was set during or after the call.
+  const setSince = lead.next_call_at != null && await env.DB.prepare(
+    "SELECT 1 FROM lead_events WHERE lead_id = ? AND kind = 'followup' AND created_at > ? LIMIT 1",
+  ).bind(lead.id, startedAt).first();
+  const dueCleared = lead.next_call_at != null && !setSince && lead.next_call_at <= startedAt + duration * 1000 + 3_600_000;
   const [insert] = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO calls (id, company_id, lead_id, user_id, project_id, phone, direction, started_at, duration_sec, answered, status, rep_note, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(id, user.company_id, lead.id, user.id, lead.project_id, phone, direction, startedAt, duration, answered, hasRecording ? "metadata" : "no_recording", str(input.note, 2000), now, now),
+    ).bind(id, user.company_id, lead.id, user.id, lead.project_id, phone, direction, startedAt, duration, answered, hasRecording ? "metadata" : "no_recording", note, now, now),
     env.DB.prepare(
       `UPDATE leads SET last_call_at = ?, attempts = ?, stage = CASE WHEN ? = 1 AND stage = 'new' THEN 'contacted' ELSE stage END,
          next_call_at = CASE WHEN ? = 1 THEN NULL ELSE next_call_at END, next_call_reason = CASE WHEN ? = 1 THEN NULL ELSE next_call_reason END, updated_at = ?
@@ -176,7 +198,7 @@ async function recordCall(env: Env, user: User, input: Record<string, unknown>) 
   if (!insert.meta.changes) return deleted;
   await addEvent(env, lead, user.id, "call", { call_id: id, direction, answered: !!answered, duration_sec: duration, first }, id);
   if (answered && lead.stage === "new") await addEvent(env, lead, user.id, "stage", { call_id: id, from: "new", to: "contacted", auto: true }, id);
-  if (str(input.note)) await addEvent(env, lead, user.id, "note", { call_id: id, text: str(input.note, 2000) }, id);
+  if (note) await addCallNote(env, lead, user.id, id, note);
   return { call_id: id, lead_id: lead.id, status: hasRecording ? "metadata" : "no_recording", upload: hasRecording };
 }
 

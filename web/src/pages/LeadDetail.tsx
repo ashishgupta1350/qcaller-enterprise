@@ -3,6 +3,7 @@ import { PhoneIncoming, PhoneOutgoing } from "lucide-react";
 import { api, fmtDateTime, fmtDuration, fromLocalInput, toLocalInput, type LeadDetail, type Member, type Project } from "../api";
 import { CallStatus, Drawer, Field, Loading, Modal, PhoneInput, Score, StageChip, useAction, useApp, useLoad } from "../ui";
 import { InterestDetails } from "../LeadInterest";
+import { CallAnalysisCards } from "../CallAnalysisCards";
 
 const EVENT_TEXT: Record<string, (d: Record<string, unknown>, label: (id: string) => string) => string> = {
   created: (d) => `Lead added (${d.source || "manual"})`,
@@ -12,7 +13,10 @@ const EVENT_TEXT: Record<string, (d: Record<string, unknown>, label: (id: string
   note: (d) => `Note: ${d.text}`,
   followup: (d) => (d.at ? `Follow-up set for ${fmtDateTime(Number(d.at))}${d.reason ? `: ${d.reason}` : ""}` : "Follow-up cleared"),
   dial: () => "Number opened on the phone to call",
+  whatsapp: () => "WhatsApp opened on the phone",
   call: (d) => `${d.direction === "in" ? "Incoming" : "Outgoing"} call, ${d.answered ? fmtDuration(Number(d.duration_sec)) : "not answered"}`,
+  chat: (d) => `WhatsApp chat added (${d.added} new messages)`,
+  enquiry: (d) => `Enquired again (${d.source})${d.notes ? `: ${d.notes}` : ""}`,
   call_analysed: (d) => `AI: ${d.summary || "call analysed"}`,
   rep_details: () => "Rep saved after-call details",
 };
@@ -35,7 +39,7 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
   };
 
   if (!data) return <Drawer onClose={onClose}><Loading error={error} /></Drawer>;
-  const { lead, events, calls } = data;
+  const { lead, chat, events, calls } = data;
 
   return (
     <Drawer onClose={onClose}>
@@ -136,6 +140,13 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
           </dl>
         )}
       </div>
+
+      {chat && <>
+        <h2 className="section-title">WhatsApp chat <span className="n">{chat.message_count}</span></h2>
+        {chat.status === "queued" && <div className="card glass"><p className="small muted">AI is reading the chat. Open this lead again in a minute.</p></div>}
+        {chat.status === "failed" && <div className="card glass"><p className="small muted">The chat is saved, but AI couldn't read it. Paste it again on the phone to retry.</p></div>}
+        <CallAnalysisCards analysis={chat.analysis} score={null} learning={false} />
+      </>}
 
       <h2 className="section-title">Calls <span className="n">{calls.length}</span></h2>
       {calls.length === 0 ? <div className="card glass"><p className="small muted">No calls yet. The rep calls from Today's calls in QCaller; calls show up here automatically.</p></div> : (

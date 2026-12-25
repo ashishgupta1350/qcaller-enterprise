@@ -35,6 +35,7 @@ The owner makes the 8-digit code in the CRM (Team › Pair phone). It's valid fo
     "criteria": [{ "id": "facts", "label": "Project facts", "hint": "…" }, …]
   },
   "projects": [{ "id": "pr_…", "name": "The Clermont", "city": "Mohali", "status": "active" }],
+  "push": { "project_id": "…", "sender_id": "…", "app_id": "…", "api_key": "…" },  // Firebase, or null when not set up
   "server_time": 1765100000000
 }
 ```
@@ -59,7 +60,7 @@ Lead object (same shape in `today`, `leads`, `leads/{id}`):
   "phone": null, "phone_masked": "98XXXXX210", "email": null, "source": "manual",
   "stage": "new", "lost_reason": null, "assigned_to": "u_…", "rep_name": "Asha",
   "budget": "1.5 Cr", "configuration": "3 BHK", "purpose": "own use", "notes": null,
-  "next_call_at": null, "next_call_reason": null, "attempts": 0, "last_call_at": null,
+  "next_call_at": null, "next_call_reason": null, "attempts": 0, "last_call_at": null, "last_whatsapp_at": null,
   "buyer_potential": 6, "created_at": …, "updated_at": …,
   "reason": "new", "priority": 400
 }
@@ -73,11 +74,14 @@ Owners and managers get the real `phone`; reps get `null`.
 - `POST /api/device/leads` `{ name, phone, project_id?, budget?, configuration?, purpose?, notes? }` → `201` lead detail. This adds a walk-in lead, always assigned to the caller. Returns `409` if the number is already in the CRM.
 
 `PUT /api/device/calls/:id/details` records the calling rep's after-call choices on the linked lead. Send any of `stage`, `lost_reason`, `budget`, `configuration`, and `next_call_at` (Unix time in milliseconds). Omit fields the rep left blank. A supplied `next_call_at: null` explicitly clears the follow-up. Save these choices before uploading the recording when possible. The settings are authoritative even if audio was already uploaded. The response is the updated lead.
-- `GET /api/device/leads/{id}` → `{ lead, events: [{ id, kind, data, created_at, user_name }], calls: [Call] }`
+- `GET /api/device/leads/{id}` → `{ lead, chat: Chat | null, events: [{ id, kind, data, created_at, user_name }], calls: [Call] }`
 - `PUT /api/device/leads/{id}` `{ budget?, configuration?, purpose? }` → updated lead. Omitted fields keep their current values. Send an empty string to clear a field.
-- `GET /api/device/leads/{id}/dial` → `{ phone: "+91…" }`. It's logged as a dial event. Use it only to start the call.
+- `POST /api/device/leads/{id}/archive` `{ archived: true | false }` → updated lead. Owners and managers only. Archived leads (`archived_at` set) are left out of every list except `GET /api/device/leads?page=1&archived=1`, and return by themselves when the person enquires again.
+- `GET /api/device/dashboard` → today's numbers and charts, the same as the CRM's home screen (`Dashboard` in `web/src/api.ts`).
+- `GET /api/device/leads/{id}/dial` → `{ phone: "+91…" }`. It's logged as a dial event. Use it only to start the call. With `?for=whatsapp` it's logged as WhatsApp being opened.
 - `POST /api/device/leads/{id}/stage` `{ stage, lost_reason? }` → updated lead. `lost` needs a `lost_reason`.
-- `POST /api/device/leads/{id}/note` `{ text }` → `{ ok: true }`
+- `POST /api/device/leads/{id}/note` `{ text, call_id? }` → `{ ok: true }`. With `call_id`, sending the same note again adds it only once.
+- `PUT /api/device/leads/{id}/chat` `{ text }` → `{ added, chat }`. `text` is a WhatsApp chat pasted as copied messages, an exported chat or plain text (at most 400,000 characters). It is merged into the lead's one saved chat; messages already there are kept once. The AI analyses it within a minute or two. Chat: `{ status: "queued" | "ready" | "failed", message_count, last_message_at, updated_at, summary, analysis, error }`, with `analysis` as in a Call.
 - `POST /api/device/leads/{id}/followup` `{ at: <ms or null>, reason?: "Call after 5 pm" }` → updated lead.
 - `GET /api/device/lead-keys` → `{ items: [{ key, lead_id, name, phone_masked }], server_time }`. `key` is the SHA-256 hex of the lead's E.164 number, so the phone never receives the number itself. Reps get their assigned leads; owners and managers get all of the company's. QCaller fetches it on every sync (app open and every 15 minutes) and treats any call whose number has a listed key as a CRM-lead call: incoming or outgoing, and however it was dialled.
 - `POST /api/device/lookup` `{ phone }` → `{ known: true, lead: { id, name, project_name, phone_masked } | null }` or `{ known: false, lead: null }`. Use it to decide the upload policy for calls that weren't started from Today, and to show the lead's name on incoming calls. `lead` is `null` when the number belongs to another rep's lead.
@@ -141,10 +145,10 @@ An upload retried after deletion returns `{ ok: true, status: "deleted" }` witho
 
 "Keep private" sends nothing at all, not even the call details. Uploaded calls skip QCaller's on-phone transcription, because the server transcribes them.
 
-## Notifications (polled, no Firebase in v1)
+## Notifications
 
 `GET /api/device/notifications?since=<ms>` → `{ items: [{ id, kind, title, body, lead_id, call_id, created_at }], server_time }`
 
-Poll about every 15 minutes (WorkManager periodic) and on app open. Save `server_time` as the next `since`. Show each item as an Android notification; tapping it opens the lead.
+Poll about every 15 minutes (WorkManager periodic), on app open, and when a push arrives. `PUT /api/device/push` `{ token }` registers the phone's Firebase token; the push itself is empty and only means "poll now". Save `server_time` as the next `since`. Show each item as an Android notification; tapping it opens the lead.
 
-Kinds: `lead_assigned`, `call_scored`, `daily_report` (owners).
+Kinds: `lead_assigned`, `call_scored`, `daily_report` (owners), `meta_error` (owner).

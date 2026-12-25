@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Invert Digital's own CRM: separate database, recordings and address from One Group's (wrangler.jsonc, wrangler.onecity.jsonc).
+  // Secrets: OWNER_EMAIL, GEMINI_API_KEY, LEAD_INTAKE_SECRET, META_PAGE_TOKEN, META_APP_SECRET, FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_ANDROID_CONFIG.
+  "name": "invert-digital-crm",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "invert-digital-crm", "database_id": "214c65ce-9126-4ae7-a6e0-9eb2b1238af5", "migrations_dir": "migrations" }
+  ],
+  "kv_namespaces": [
+    { "binding": "RECORDINGS", "id": "bf6b5fc74f76497d9fdfc50f5acb20a7" }
+  ],
+  "vars": {
+    "COMPANY_NAME": "Invert Digital",
+    "BUSINESS_TYPE": "agency",
+    "META_PAGE_ID": "1378229518702996",
+    "GOOGLE_CLIENT_ID": "464298590376-3k968kp4lrlg1l2814la6ugttraju7ik.apps.googleusercontent.com"
+  },
+  // Does the AI jobs and daily reports instead of cron: the free plan's 5 crons per account are used by other projects.
+  "durable_objects": { "bindings": [{ "name": "TIMER", "class_name": "Timer" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Timer"] }],
+  "triggers": { "crons": [] },
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+  "observability": { "enabled": true }
+}

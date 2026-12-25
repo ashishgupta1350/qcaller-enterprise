@@ -4,8 +4,9 @@ import type { Env, User } from "../env";
 import { HttpError, newId, parseJson, str } from "../http";
 import { createPairCode, isLeader, requireRole, scope } from "../auth";
 import { enqueue } from "../jobs";
-import { buildDailyReports, repDayStats, reportDayStart, reportPeople } from "../ai/pipeline";
+import { buildDailyReports, isAgency, repDayStats, reportDayStart, reportPeople } from "../ai/pipeline";
 import { extractDocument } from "../ai/gemini";
+import { charts } from "./charts";
 
 // ---------- Settings ----------
 
@@ -20,6 +21,7 @@ export async function settingsView(env: Env, user: User) {
   const s = await getSettings(env, user.company_id);
   const labels = parseJson<Record<string, string>>(s.stage_labels, {});
   return {
+    business_type: isAgency(env) ? "agency" : "real_estate",
     upload_policy: s.upload_policy,
     reps_see_scores: !!s.reps_see_scores,
     report_email: isLeader(user) ? s.report_email : null,
@@ -55,7 +57,7 @@ export async function listTeam(env: Env, user: User) {
     `SELECT u.id, u.email, u.name, u.role, u.manager_id, u.active, u.created_at,
        (SELECT MAX(last_seen_at) FROM devices d WHERE d.user_id = u.id) AS phone_last_seen,
        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS phones,
-       (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.stage NOT IN ('booked','lost')) AS open_leads
+       (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.archived_at IS NULL AND l.stage NOT IN ('booked','lost')) AS open_leads
      FROM users u WHERE u.company_id = ? AND ${s.sql} ORDER BY u.role, u.name`,
   ).bind(user.company_id, ...s.args).all();
   return rows.results;
@@ -253,13 +255,13 @@ export async function dashboard(env: Env, user: User, day: string) {
   const from = reportDayStart(day);
   const { people: reps } = await reportActivity(env, user, day);
   const ls = scope(user, "assigned_to");
-  const pipeline = await env.DB.prepare(`SELECT stage, COUNT(*) AS n FROM leads WHERE company_id = ? AND ${ls.sql} GROUP BY stage`).bind(user.company_id, ...ls.args).all();
+  const pipeline = await env.DB.prepare(`SELECT stage, COUNT(*) AS n FROM leads WHERE company_id = ? AND archived_at IS NULL AND ${ls.sql} GROUP BY stage`).bind(user.company_id, ...ls.args).all();
   const fresh = await env.DB.prepare(`SELECT COUNT(*) AS n FROM leads WHERE company_id = ? AND ${ls.sql} AND created_at >= ? AND created_at < ?`)
     .bind(user.company_id, ...ls.args, from, from + 86_400_000).first<{ n: number }>();
   const unassigned = isLeader(user)
-    ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM leads WHERE company_id = ? AND assigned_to IS NULL AND stage NOT IN ('booked','lost')").bind(user.company_id).first<{ n: number }>())?.n ?? 0
+    ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM leads WHERE company_id = ? AND archived_at IS NULL AND assigned_to IS NULL AND stage NOT IN ('booked','lost')").bind(user.company_id).first<{ n: number }>())?.n ?? 0
     : 0;
-  return { day, reps, pipeline: pipeline.results, new_leads: fresh?.n ?? 0, unassigned };
+  return { day, reps, pipeline: pipeline.results, new_leads: fresh?.n ?? 0, unassigned, charts: await charts(env, user, from) };
 }
 
 export async function reports(env: Env, user: User, url: URL) {
